@@ -1411,3 +1411,34 @@ mac 15:14:14→15:19:30、publish 15s）。主分支先推、CI 绿了才推两�
   aapt2 `versionCode=97 / versionName=0.9.85`；apksigner 证书 `cf2e20c7…52f034` == 固定发布密钥；
   `classes3.dex` 里 `DashGlyph` / `setDashed` / `MIGRATION_12_13` 全命中 ⇒ 确为新代码。
 - 用掉的 tag 追加：`desktop-v0.1.77`、`0.9.85`。
+
+## desktop 0.1.78 + android 0.9.86（双端同发，2026-12-02 10:07 CST / 02:07 UTC）
+
+内容：十字光标可进右侧未来区读「预测」时间（双端）+ App 直线整根平移改增量口径 +
+App 画线锚点按真实蜡烛插值（修「小周期画的线切到大周期整体偏移」）。
+
+提交链（远端头 = 本地头 `02de4ca`，无撞车）：
+- `263fa30` feat(chart) 三项图表改动 + 新增 `ChartAnchorTest`/`TrendMoveTest`
+- `99449d0` chore(release) vc 98 / 0.9.86 / tauri 0.1.78 / README 两处
+- `8d9615e` docs(release) 记忆三本
+- `git push` 照旧 `fatal: not a git repository` ⇒ `api-push-chain.py` 三跳（1m13s）→ 远端
+  `111bf69` / `13ad52c` / `86433c5`；本地 `git update-ref refs/heads/main 86433c5`（工作区不动）。
+- tag 用 `POST /git/tags` + `POST /git/refs`：`0.9.86` → `99d0e4d`、`desktop-v0.1.78` → `fb3395b`
+  （两者均指向 `86433c5`）。
+
+工作流：Release(android) **46791590576** 绿；Desktop Release **46791595266** 三 job 全绿；
+CI(main) **46791538935** 绿。
+
+通道验收：`verify-channel.mjs 0.1.78` **34/34 PASS**——
+- `android-latest`：id **398798258** / createdAt **2026-09-29T03:22:14Z** 原地不变；只有
+  `market-monitor-0.9.86.apk`（**11252356** —— 与 0.9.84/0.9.85 **同体积第三次**）+ `.sha256`；
+  asset digest `5c91e2c5…7dfee31` == 边车内容 == 本地自算，三处一致；aapt2 `versionCode=98 /
+  versionName=0.9.86`；包内 `classes3.dex` 里 `indexOfTime` / `timeAtIndex` / `moveTrendBy` /
+  `barAt` / `slotOpenTime` 全命中 ⇒ 确为本轮新代码。
+- `desktop-latest`：id **398800166** / createdAt **2026-09-28T12:55:50Z** 原地不变；8 产物全 0.1.78
+  （exe **2832275** / dmg **4461775** / app.tar.gz **4381505**）；`latest.json` pub_date
+  `2026-12-02T02:07:32.175Z`；两平台 `.sig` alg `ED` + keyid `226B03192E5DF60B` == 内嵌公钥；
+  exe sha256 `14a671ef…` == 边车。
+- 包内证据：CI vite 指纹 `index-BFyX1u7_.js 345.97` / `index-BnB_-eGm.css 54.10`（win/mac 两 job
+  一致）== 本地 `npm run build`；CI `本次版本号：0.1.78`。
+- 用掉的 tag 追加：`desktop-v0.1.78`、`0.9.86`。
