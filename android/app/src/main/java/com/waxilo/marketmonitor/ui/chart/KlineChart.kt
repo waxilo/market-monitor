@@ -86,7 +86,6 @@ import kotlin.math.hypot
 import kotlin.math.log10
 import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.roundToLong
 
 /**
  * 图上的一条告警价线。
@@ -155,6 +154,32 @@ enum class DrawTool { NONE, ALERT, HORIZONTAL, TREND }
 data class TrendAnchor(val index: Double, val price: Double)
 
 /**
+ * 整根平移：两枚锚点加**同一个**数据空间增量（下标 + 价格）。
+ *
+ * ❗这是「按住线身拖直线」唯一的位移口径（2026-12-02 用户报「app 端直线移动后会变成垂直的」）。
+ * 旧写法是每帧把两个锚点**各自**从像素反算回数据：`base.first.x + dx` → `indexAt()`、
+ * `base.second.x + dx` → `indexAt()`。反算依赖**那一帧**的 `slot`（画布宽 ÷ 可见根数）与
+ * 价格量程 —— 拖动途中只要这两个映射变过一次（选中后右侧编辑栏挤掉画布宽度、量程重排、
+ * 数据基准挪一格），两端就是按**不同比例**折回去的：下标差被压缩、价差不变 ⇒ 斜率被改写，
+ * 严重时两端落到同一格，线当场变竖，而且松手就落库，回不去了。
+ *
+ * 同一个增量加在两端时，下标差与价差是常量，**斜率在数学上不可能变**（与桌面端
+ * `moveTrendLineBy` 同一口径，那边一直没出过这个毛病）。
+ *
+ * 增量为非有限值（NaN / Inf）时返回 null —— 这一帧丢掉，不拿它污染锚点。
+ */
+internal fun moveTrendBy(
+    line: Pair<TrendAnchor, TrendAnchor>,
+    dIndex: Double,
+    dPrice: Double,
+): Pair<TrendAnchor, TrendAnchor>? {
+    if (!dIndex.isFinite() || !dPrice.isFinite()) return null
+    val (a, b) = line
+    return a.copy(index = a.index + dIndex, price = a.price + dPrice) to
+        b.copy(index = b.index + dIndex, price = b.price + dPrice)
+}
+
+/**
  * 图上的一条纯视觉画线（划线工具里的「水平线/直线」），由调用方折算成位置语言后喂给图表。
  *
  * [id] 为 0 表示**正在新建、还没落库**的那根（与 [AlertPriceLine.ruleId] 的 null 同语义，
@@ -190,12 +215,15 @@ data class DrawGuideLine(
  *
  * 每次现算、不缓存：序列头部一变（翻页前插历史、切周期）下标就要整体重折 ——
  * 这正是持久化只存时间戳的原因。序列为空或数据缺项返回 null，绘制端跳过该条。
+ *
+ * ⚠️ 折下标走 [ChartModel.indexOfTime]（按真实蜡烛二分插值），**不是**均分
+ * `(t - first) / stepMs`：序列不等距（月线 28~31 天、缺根、翻页空档），均分误差会沿序列
+ * 累加 ⇒ 小周期画的线一切到大周期就整体偏移。桌面端 `chartMath.timeIndexOf` 同口径。
  */
 fun ChartLine.toGuideLine(candles: List<Kline>, interval: CandleInterval): DrawGuideLine? {
-    val first = candles.firstOrNull()?.openTime ?: return null
+    if (candles.isEmpty()) return null
     val stepMs = interval.minutes * 60_000L
     if (stepMs <= 0L) return null
-    fun indexAt(t: Long): Double = (t - first).toDouble() / stepMs
     return when (kind) {
         ChartLineKind.HORIZONTAL -> {
             val p = price ?: return null
@@ -219,8 +247,14 @@ fun ChartLine.toGuideLine(candles: List<Kline>, interval: CandleInterval): DrawG
             DrawGuideLine(
                 id = id,
                 kind = kind,
-                anchor1 = TrendAnchor(indexAt(t1), v1.toDouble()),
-                anchor2 = TrendAnchor(indexAt(t2), v2.toDouble()),
+                anchor1 = TrendAnchor(
+                    ChartModel.indexOfTime(candles, t1, stepMs) ?: return null,
+                    v1.toDouble(),
+                ),
+                anchor2 = TrendAnchor(
+                    ChartModel.indexOfTime(candles, t2, stepMs) ?: return null,
+                    v2.toDouble(),
+                ),
                 note = note,
                 dashed = dashed,
             )
@@ -233,6 +267,9 @@ fun ChartLine.toGuideLine(candles: List<Kline>, interval: CandleInterval): DrawG
  *
  * 下标当场折算成**绝对时间戳**后就与「当时那份序列」脱钩：草稿期间翻页前插历史，
  * 也不会把线拖歪。序列未到齐（空）或落点非有限时返回 null（丢弃这一帧）。
+ *
+ * ⚠️ 折时间走 [ChartModel.timeAtIndex]（与 [ChartModel.indexOfTime] 严格互逆），
+ * **不是** `first + index * stepMs` 均分：不等距序列下两者对不上，来回换算会漂。
  */
 fun DrawGuideLine.toChartLine(
     market: MarketType,
@@ -247,10 +284,9 @@ fun DrawGuideLine.toChartLine(
      */
     existing: ChartLine? = null,
 ): ChartLine? {
-    val first = candles.firstOrNull()?.openTime ?: return null
+    if (candles.isEmpty()) return null
     val stepMs = interval.minutes * 60_000L
     if (stepMs <= 0L) return null
-    fun timeAt(index: Double): Long = first + (index * stepMs).roundToLong()
     /** 与原行无关的那几列统一在这里补，两种线型共用。 */
     fun base(): ChartLine = ChartLine(
         id = id,
@@ -274,10 +310,13 @@ fun DrawGuideLine.toChartLine(
             val a1 = anchor1 ?: return null
             val a2 = anchor2 ?: return null
             if (!a1.price.isFinite() || !a2.price.isFinite()) return null
+            // 两端各自折时间：数据内按真实相邻蜡烛插值，越界按周期外推
+            val t1 = ChartModel.timeAtIndex(candles, a1.index, stepMs) ?: return null
+            val t2 = ChartModel.timeAtIndex(candles, a2.index, stepMs) ?: return null
             base().copy(
-                t1 = timeAt(a1.index),
+                t1 = t1,
                 p1 = a1.price.toBigDecimal(),
-                t2 = timeAt(a2.index),
+                t2 = t2,
                 p2 = a2.price.toBigDecimal(),
             )
         }
@@ -479,8 +518,13 @@ fun KlineChart(
     var selectedLine by remember(symbolKey, interval.storageKey) {
         mutableStateOf<LineRef?>(null)
     }
-    // 下标变化就同步给调用方的 K 线详情小条（长按换根、被其他操作清掉都走这里）
-    LaunchedEffect(crosshair?.index) { onCrosshairIndexChange(crosshair?.index) }
+    // 下标变化就同步给调用方的 K 线详情小条（长按换根、被其他操作清掉都走这里）。
+    // **只回报真实 K 线**：十字光标停未来槽时那个下标后面没有行情，报上去小条会显示
+    // 一根根本不存在的 K 线 —— 未来槽照旧让调用方读最新一根（2026-12-02）。
+    LaunchedEffect(crosshair?.index, crosshair?.onBar) {
+        val mark = crosshair
+        onCrosshairIndexChange(if (mark != null && mark.onBar) mark.index else null)
+    }
     // 进划线工具清掉遗留的十字光标：那场手势已经是「拖线/落锚」，读数标留着会跟线上的价位标抢位置。
     // 同一刻也清选中：工具模式下单指只服务「新建」（纯净画布），留一条高亮的旧线等于说
     // 「它可以拖」——而那时它根本不可见、也拖不动。
@@ -835,7 +879,17 @@ fun KlineChart(
                     top = g.mainTopPx,
                     right = g.plotWidthPx,
                     bottom = g.mainTopPx + g.mainHeightPx,
-                )?.let { TrendLinePixels(line.id, it.first, it.second, anchorA = a, anchorB = b) }
+                )?.let {
+                    TrendLinePixels(
+                        id = line.id,
+                        p1 = it.first,
+                        p2 = it.second,
+                        anchorA = a,
+                        anchorB = b,
+                        dataA = a1,
+                        dataB = a2,
+                    )
+                }
             }
         }
 
@@ -1086,8 +1140,21 @@ fun KlineChart(
                         },
                         onCrosshair = { position ->
                             crosshair = if (position == null) null else {
-                                val index = viewport.indexAt(position.x / liveGeo.plotWidthPx, liveBarCount)
-                                if (index >= 0) Crosshair(index, position.y) else crosshair
+                                // 浮点槽位 → 吸附到整格，**不夹回序列末根**：
+                                // 右侧留白是「未来的槽」，光标要能停上去读外推日期与价位
+                                // （2026-12-02 用户「看不到预测的日期和点位」）。
+                                // 只夹进绘图区，保证 `xOf(index)` 仍落在画布内。
+                                val plot = livePlot
+                                val bar = viewport.barAt(position.x / liveGeo.plotWidthPx, liveBarCount)
+                                if (bar.isNaN() || plot.indices.isEmpty()) crosshair else {
+                                    val index = Math.round(bar)
+                                        .coerceIn(plot.indices.first, plot.indices.last)
+                                    Crosshair(
+                                        index = index,
+                                        yPx = position.y,
+                                        onBar = index <= liveBarCount - 1,
+                                    )
+                                }
                             }
                         },
                     )
@@ -1253,8 +1320,9 @@ fun KlineChart(
 
             // ---- 币安式的指标读数带 ----
             // 有十字光标就读那一根，否则读最新一根：这一行是「指标现在多少」，
-            // 平时跟着最新价走、长按时跟着手指走。
-            val readoutIndex = crosshair?.index ?: (series.size - 1)
+            // 平时跟着最新价走、长按时跟着手指走。**未来槽没有 OHLC** —— 那里继续读最新一根，
+            // 不拿外推出来的时间冒充一根已经收完的 K 线（2026-12-02 用户拍板）。
+            val readoutIndex = crosshair?.takeIf { it.onBar }?.index ?: (series.size - 1)
             val priceDecimals = PriceFormatter.decimalsFor(tickSize)
             // 角标已移到绘图区左下角，不再挤占顶部这一行，读数带从绘图区左沿起。
             val readoutStart = Spacing.Sm
@@ -1494,8 +1562,14 @@ private fun PriceScaleResetBadge(onClick: () -> Unit, modifier: Modifier = Modif
     )
 }
 
-/** 十字光标：竖线锁定到某根蜡烛，横线跟手指。 */
-data class Crosshair(val index: Int, val yPx: Float)
+/**
+ * 十字光标：竖线锁定到某一**槽**，横线跟手指。
+ *
+ * [index] 是吸附到整格的下标，**可以越出序列末根** —— 右侧留白就是未来的槽。
+ * [onBar] = 这一格上有真实 K 线：只有它读得到 OHLC，未来槽只能读外推时间 + 光标价位
+ * （2026-12-02 用户「看不到预测的日期和点位」）。
+ */
+data class Crosshair(val index: Int, val yPx: Float, val onBar: Boolean)
 
 private data class ChartPalette(
     val up: Color,
@@ -2194,11 +2268,14 @@ private fun CrosshairTimeBadge(
 ) {
     val mark = crosshair ?: return
     if (mark.index !in plot.indices) return
-    val candle = series.candles.getOrNull(mark.index) ?: return
 
     val colors = MarketTheme.colors
     val style = rememberPriceTagStyle()
-    val text = ChartModel.formatTime(candle.openTime, interval.minutes)
+    // 真实槽读那根蜡烛的开盘时间；**未来槽**按周期外推（[ChartModel.slotOpenTime]），
+    // 文案加「预测」、底色换灰 —— 它说的不是已经走出来的行情。
+    val stamp = ChartModel.slotOpenTime(series.candles, mark.index, interval) ?: return
+    val label = ChartModel.formatTime(stamp, interval.minutes)
+    val text = if (mark.onBar) label else PREDICT_PREFIX + label
     val measurer = rememberTextMeasurer()
     val textSize = remember(text, style, density) {
         measurer.measure(AnnotatedString(text), style, density = density).size
@@ -2219,7 +2296,8 @@ private fun CrosshairTimeBadge(
                 y = with(density) { (centerY - textSize.height / 2f - padV).toDp() },
             )
             .clip(Radius.xsShape)
-            .background(colors.ink)
+            // 未来槽用中性灰：与真实 K 线的深色时间标并排时，一眼能分出「这根还没发生」
+            .background(if (mark.onBar) colors.ink else colors.muted)
             .padding(
                 horizontal = with(density) { padH.toDp() },
                 vertical = with(density) { padV.toDp() },
@@ -3080,8 +3158,13 @@ private suspend fun PointerInputScope.detectChartGestures(
         var trendMode: TrendMode? = null
         /** 正在整体平移的已有直线 id（0 只会在「新建」的预览里出现，成交必为正 id）。 */
         var trendGrabbedId = 0L
-        /** 抓取那一刻线两端的像素与按下手指位置：平移按「端点 + 手指位移」整根走。 */
-        var trendBase: Pair<Offset, Offset>? = null
+        /**
+         * 整根平移的基准：抓取那一刻两枚锚点的**数据形态**（下标 + 价格）。
+         *
+         * 存数据不存像素（2026-12-02）：像素基准要靠「当时的映射」才折得回去，而映射在拖动
+         * 途中会变（见 [moveTrendBy]）—— 两端各折一次就把斜率改了，线会当场变竖。
+         */
+        var trendBase: Pair<TrendAnchor, TrendAnchor>? = null
         /** [TrendMode.ANCHOR] 抓的是哪一端（true = 第一点），以及钉住不动的另一端（数据坐标）。 */
         var trendGripIsA = true
         var trendFixedAnchor: TrendAnchor? = null
@@ -3410,12 +3493,18 @@ private suspend fun PointerInputScope.detectChartGestures(
                         }
                         TrendMode.MOVE -> {
                             val base = trendBase
-                            if (base != null) {
-                                val dx = x - trendDown.x
-                                val dy = y - trendDown.y
-                                val a1 = trendAnchorAt(base.first.x + dx, base.first.y + dy)
-                                val a2 = trendAnchorAt(base.second.x + dx, base.second.y + dy)
-                                if (a1 != null && a2 != null) onTrendDrag(trendGrabbedId, a1, a2)
+                            // 增量按**当前映射**算一次（像素 → 数据），两枚锚点共用（见 [moveTrendBy]）。
+                            // 映射即便在这一帧变了，也只影响「跟手多少」，改不了斜率 ——
+                            // 两端加的是同一个数。
+                            val from = trendAnchorAt(trendDown.x, trendDown.y)
+                            val to = trendAnchorAt(x, y)
+                            if (base != null && from != null && to != null) {
+                                val moved = moveTrendBy(
+                                    line = base,
+                                    dIndex = to.index - from.index,
+                                    dPrice = to.price - from.price,
+                                )
+                                if (moved != null) onTrendDrag(trendGrabbedId, moved.first, moved.second)
                             }
                         }
                         // 抓端点改角度：只有这一端跟手，另一端用抓取那一刻的锚点原样钉住
@@ -3517,13 +3606,20 @@ private suspend fun PointerInputScope.detectChartGestures(
                 if (body != null && travelled > touchSlop) {
                     pendingTrendBody = null
                     pendingSelect = null
-                    trendGrabbedId = body.id
-                    trendBase = body.anchorA to body.anchorB
-                    trendDown = primary.position
-                    trendMode = TrendMode.MOVE
-                    owned = true
-                    // 这条路只对已选中那条开放；再落一次选中是幂等的（松手不再补 select）。
-                    onSelectLine(LineRef.Guide(body.id))
+                    // 基准取**数据锚点**（[TrendLinePixels.dataA]/[TrendLinePixels.dataB]），
+                    // 不是像素：整根平移按数据空间增量走，见 [moveTrendBy]。
+                    // 手搓的实例（只有测试会这么造）没有数据形态，退回按像素现折一次。
+                    val baseA = body.dataA ?: trendAnchorAt(body.anchorA.x, body.anchorA.y)
+                    val baseB = body.dataB ?: trendAnchorAt(body.anchorB.x, body.anchorB.y)
+                    if (baseA != null && baseB != null) {
+                        trendGrabbedId = body.id
+                        trendBase = baseA to baseB
+                        trendDown = primary.position
+                        trendMode = TrendMode.MOVE
+                        owned = true
+                        // 这条路只对已选中那条开放；再落一次选中是幂等的（松手不再补 select）。
+                        onSelectLine(LineRef.Guide(body.id))
+                    }
                     continue
                 }
                 // ★ 按下压在**水平类线**上（线上任意位置）、手指走满 slop：转成改价位
@@ -3828,6 +3924,14 @@ internal data class TrendLinePixels(
     val p2: Offset,
     val anchorA: Offset = p1,
     val anchorB: Offset = p2,
+    /**
+     * 两枚锚点的**数据形态**（下标 + 价格），整根平移按它走（见 [moveTrendBy]）。
+     *
+     * 只传像素就够画、够命中，但不够**平移**：像素基准在拖动途中会随映射漂移，
+     * 两端各折一次就等于改斜率。null 只出现在测试里手搓的实例上，调用方会退回像素现折。
+     */
+    val dataA: TrendAnchor? = null,
+    val dataB: TrendAnchor? = null,
 )
 
 /**
@@ -3939,6 +4043,14 @@ internal fun List<HorizontalAnchor>.nearestHorizontal(
 
 /** 「复位」小标的文案（用于实测宽度，与 [PriceScaleResetBadge] 共用一份）。 */
 private const val RESET_BADGE_TEXT = "复位"
+
+/**
+ * 十字光标落在**未来槽**时的日期标前缀（与桌面端 `KlineCanvas.PREDICT_PREFIX` 同文案）。
+ *
+ * 未来槽没有蜡烛，时间是按周期外推出来的 —— 不加标记的话，一枚和真实 K 线长得一模一样的
+ * 日期标会被读成「这根已经走完了」（2026-12-02 用户要求能看预测日期与点位）。
+ */
+private const val PREDICT_PREFIX = "预测 "
 
 /** 徽标垂直内边距（上下各一份），用于把徽标高度算准后贴绘图区下沿。 */
 private const val RESET_BADGE_VERTICAL_PADDING_DP = 4f

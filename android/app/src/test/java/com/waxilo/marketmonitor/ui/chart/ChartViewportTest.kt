@@ -239,4 +239,31 @@ class ChartViewportTest {
             slot += 0.37f
         }
     }
+
+    // ── 十字光标的未来槽（2026-12-02）──────────────────────────────
+
+    /**
+     * [ChartViewport.barAt] 必须是绘制端 `xOf(i) = (i - start + 0.5) * slot` 的严格反式，
+     * 且**不夹回序列末根** —— 右侧留白就是未来的槽，夹回去用户就只能读已走完的行情。
+     */
+    @Test
+    fun `barAt 与 xOf 互逆，且越出末根时不夹取`() {
+        val n = 100
+        val vp = ChartViewport(visibleBars = 60f, rightOffset = 3f) // start = 100 + 3 - 60 = 43
+        assertEquals(102.5f, vp.barAt(1f, n), 1e-4f)
+        assertEquals(42.5f, vp.barAt(0f, n), 1e-4f)
+
+        val plotW = 1000f
+        val slot = plotW / vp.visibleBars
+        val x50 = (50f - vp.plotStart(n) + 0.5f) * slot
+        assertEquals(50f, vp.barAt(x50 / plotW, n), 1e-3f)
+    }
+
+    /** 旧的取整口径不能跟着改：读数与命中仍以真实 K 线为准。 */
+    @Test
+    fun `indexAt 仍夹回末根`() {
+        val n = 100
+        val vp = ChartViewport(visibleBars = 60f, rightOffset = 3f)
+        assertEquals(n - 1, vp.indexAt(1f, n))
+    }
 }

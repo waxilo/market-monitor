@@ -1368,4 +1368,26 @@ class ChartModelTest {
         assertNotEquals(viewport.visibleBars, once.visibleBars)
     }
     // endregion
+
+    // region 十字光标的未来槽（2026-12-02）
+
+    /**
+     * 未来槽的时间 = 末根开盘 + 相差格数 × 周期。
+     *
+     * 十字光标能停到没有 K 线的槽上是这一整条功能的前提（用户「看不到预测的日期和点位」），
+     * 而那个槽读数必须由**纯函数**给出来：放进 Composable 就只能靠截图肉眼看。
+     */
+    @Test
+    fun `slotOpenTime 真实下标取开盘时间，未来下标按周期外推`() {
+        val interval = CandleInterval.of(OfficialInterval.D1)
+        val list = candles(5) // openTime = i 天
+        assertEquals(0L, ChartModel.slotOpenTime(list, 0, interval))
+        assertEquals(list[3].openTime, ChartModel.slotOpenTime(list, 3, interval))
+        // 末根之后第 1 格：正好是下一根的开盘时间
+        assertEquals(5 * 1_440 * minuteMs, ChartModel.slotOpenTime(list, 5, interval))
+        // 末根之后第 3 格
+        assertEquals(7 * 1_440 * minuteMs, ChartModel.slotOpenTime(list, 7, interval))
+        assertNull("空序列推不出时间", ChartModel.slotOpenTime(emptyList(), 3, interval))
+    }
+    // endregion
 }

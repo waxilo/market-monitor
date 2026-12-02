@@ -15,6 +15,8 @@ import java.math.BigDecimal
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.floor
+import kotlin.math.roundToLong
 
 /**
  * 线条配色只给语义角色，具体颜色由主题在绘制层解析，避免图表模型绑死配色。
@@ -490,6 +492,81 @@ object ChartModel {
                 )
             }
         }
+    }
+
+    /**
+     * 时间戳 → **浮点槽位下标**（两点直线的锚点用）。与 [timeAtIndex] 严格互逆。
+     *
+     * 数据内按**相邻两根的真实开盘时间**插值，不用 `(t - first) / stepMs` 均分：
+     * 序列并不严格等距 —— 月线相邻间隔是 28~31 天而不是 30 天，交易所停摆 / 冷门标的
+     * 缺根、翻页拼接的空档，都会让后面的每一根比「理论下标」少一格。均分口径下这个
+     * 误差会沿序列累加，**小周期画的线一切到大周期就整体偏移**（2026-12-02 用户报障），
+     * 因为绘制是按真实槽位走的（`xOf(i)`），两端必须用同一套下标。
+     *
+     * 首尾之外按 [stepMs] 外推：线画到未来或更早的空白处都是合法的，那里没有真实蜡烛可查。
+     * 序列为空 / 周期非正 / 时间戳非有限返回 null（调用方跳过这一条，宁可不画）。
+     */
+    fun indexOfTime(candles: List<Kline>, t: Long, stepMs: Long): Double? {
+        val n = candles.size
+        if (n == 0 || stepMs <= 0L) return null
+        val first = candles[0].openTime
+        // 先转 Double 再相减：极端时间戳下 Long 相减会溢出
+        val offset = t.toDouble() - first.toDouble()
+        if (n == 1) return offset / stepMs
+        val last = candles[n - 1].openTime
+        if (t <= first) return offset / stepMs
+        if (t >= last) return (n - 1) + (t.toDouble() - last.toDouble()) / stepMs
+        // 二分：找最后一根 openTime <= t 的蜡烛（lo 与 hi 必然相邻）
+        var lo = 0
+        var hi = n - 1
+        while (hi - lo > 1) {
+            val mid = (lo + hi) ushr 1
+            if (candles[mid].openTime <= t) lo = mid else hi = mid
+        }
+        val span = candles[hi].openTime - candles[lo].openTime
+        return if (span > 0L) {
+            lo + (t.toDouble() - candles[lo].openTime.toDouble()) / span
+        } else {
+            // 两根同一开盘时间（脏数据）：退化成该槽，不做除零
+            lo.toDouble()
+        }
+    }
+
+    /**
+     * 浮点槽位下标 → 时间戳（[indexOfTime] 的反函数；数据窗口外同样按 [stepMs] 外推）。
+     *
+     * 落库只存时间戳，所以每次拖动都要把草稿下标折回时间 —— 必须与 [indexOfTime]
+     * 严格互逆，否则「拖一下松手」就会让线自己挪一点，反复几次累计漂移。
+     */
+    fun timeAtIndex(candles: List<Kline>, index: Double, stepMs: Long): Long? {
+        val n = candles.size
+        if (n == 0 || stepMs <= 0L || !index.isFinite()) return null
+        val first = candles[0].openTime
+        if (n == 1) return first + (index * stepMs).roundToLong()
+        val last = candles[n - 1].openTime
+        if (index <= 0.0) return first + (index * stepMs).roundToLong()
+        if (index >= n - 1) return last + ((index - (n - 1)) * stepMs).roundToLong()
+        val i = floor(index).toInt().coerceIn(0, n - 2)
+        val frac = index - i
+        val span = candles[i + 1].openTime - candles[i].openTime
+        return candles[i].openTime + (frac * span).roundToLong()
+    }
+
+    /**
+     * 槽位下标 → 该槽的**开盘时间**（越出序列末根时按周期外推，未来槽用）。
+     *
+     * 真实下标直接取那根蜡烛的开盘时间；未来下标按「末根开盘 + 相差格数 × 周期」推。
+     * 与桌面 `chartMath.timeAtIndex` 同口径（那边还负责数据内插值与左侧外推，这里只服务
+     * 十字光标的未来区 —— 左侧空白是「更早但没加载」，不属于预测）。
+     *
+     * 序列为空或周期非正返回 null：没有基准就推不出时间，宁可让调用方不画标。
+     */
+    fun slotOpenTime(candles: List<Kline>, index: Int, interval: CandleInterval): Long? {
+        val last = candles.lastOrNull() ?: return null
+        if (index <= candles.lastIndex) return candles.getOrNull(index)?.openTime
+        val step = interval.durationMs
+        if (step <= 0L) return null
+        return last.openTime + (index - candles.lastIndex) * step
     }
 
     /** 日内周期显示到时分，日线及以上显示日期，避免十字光标读出无关字段。 */

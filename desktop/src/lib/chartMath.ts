@@ -440,6 +440,22 @@ export function indexAt(v: Viewport, fraction: number, barCount: number): number
 }
 
 /**
+ * 归一化横坐标（0..1）→ **浮点槽位下标**，是画布里 `xOf(i) = (i - start + 0.5) * slot`
+ * 的严格反式，**两端都不夹回序列**（可为负、可越出末根）。
+ *
+ * 与 [indexAt] 的分工：那个取整并夹回 `0..barCount-1`，供顶部读数与空开命中（必须落在真实
+ * K 线上）；本函数给十字光标定位 —— 视窗右侧那段没有蜡烛的留白同样是「未来的槽」，
+ * 光标要能停在上面、读外推出来的时间与价位（2026-12-02 用户「看不到预测的日期和点位」）。
+ *
+ * 空序列返回 NaN：没有序列就没有任何槽位可言。
+ */
+export function barIndexAt(v: Viewport, fraction: number, barCount: number): number {
+  if (barCount <= 0) return NaN;
+  const visible = clampViewport(v, barCount).visibleBars;
+  return plotStart(v, barCount) - 0.5 + clampNum(fraction, 0, 1) * visible;
+}
+
+/**
  * 归一化横坐标（0..1）是否真的压在**某根蜡烛的格子里**。
  *
  * 为什么需要它：视窗右侧有一段留白（`Viewport.rightOffset`，默认 3 根），那段位置上

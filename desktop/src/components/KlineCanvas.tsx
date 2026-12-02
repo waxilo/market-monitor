@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Bar, OpenInterestSeries } from '../lib/api';
 import {
   axisLock,
+  barIndexAt,
   candleBodyRect,
   clampNum,
   clampPriceView,
@@ -10,11 +11,9 @@ import {
   DEFAULT_RIGHT_BLANK,
   fromFraction,
   gridLines,
-  indexAt,
   initialPriceView,
   initialViewport,
   needsOlder,
-  overDataAt,
   overlapShare,
   panPriceView,
   panViewport,
@@ -104,6 +103,13 @@ const DRAG_LOCK_PX = 6;
 /** 视角偏离默认取景时的复位小标（刻度被调、或往前拖看历史都会出现）。 */
 const RESET_BADGE_TEXT = '复位';
 const RESET_BADGE_H = 16;
+/**
+ * 十字光标落在**未来槽**时的日期标前缀。
+ *
+ * 未来槽没有蜡烛，时间是按周期外推出来的 —— 不加标记的话，一枚和真实 K 线长得
+ * 一模一样的日期标会被读成「这根已经走完了」（2026-12-02 用户要求能看预测日期与点位）。
+ */
+const PREDICT_PREFIX = '预测 ';
 /** 两点直线：起笔之后，第二次落点的最短距离。太近就当这一下还没落定，别画出退化的线。 */
 const TREND_MIN_DRAW_PX = 8;
 /**
@@ -617,15 +623,17 @@ export function KlineCanvas({
    */
   const recenterPendingRef = useRef(false);
   /**
-   * 十字光标。`index` 是**夹回序列内**的下标（读数、横竖线与价格标都按它走），
-   * `onBar` 表示指针是不是落在有数据的横向区间里 —— 竖线、时间标与顶部读数都只看这一个开关，
-   * 因为视窗右侧还有一段没有蜡烛的留白（默认 3 根）。**纵坐标不参与命中**：读数按列走
-   * （2026-11-03 用户拍板，鼠标在哪一列就读哪根，不必压到蜡烛实体上）。
+   * 十字光标。`index` 是**吸附到槽位**的下标，可能越出序列末根（右侧留白 = 未来的槽，
+   * 见 `chartMath.barIndexAt`）；`onBar` = 压在有数据的槽上，`future` = 压在最新一根右边的
+   * 未来槽上。两者都画竖线，但**只有 `onBar` 读真实 OHLC**：未来槽没有开高低收，
+   * 读数继续读最新一根（2026-12-02 用户拍板）。
+   * **纵坐标不参与命中**：读数按列走（2026-11-03 用户拍板，鼠标在哪一列就读哪根）。
    */
   const crossRef = useRef<{
     index: number;
     y: number;
     onBar: boolean;
+    future: boolean;
   } | null>(null);
   /** 复位小标上一帧的落点，供点击命中判定；不在图上时为 null。 */
   const badgeRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -1084,9 +1092,9 @@ export function KlineCanvas({
     });
 
     // ── 十字光标（悬停）：竖线贯穿全部窗格、横线只在主图 ──
-    // 竖线**只画在真蜡烛上**：视窗右侧的留白里没有蜡烛，而 `indexAt` 会把那里
-    // 夹回最后一根 ⇒ 不判 `onBar` 的话，鼠标停在最新 K 线右边也会冒出一条竖线，
-    // 看着像选中了最新那根（横线与价格标照旧 —— 那段留白里读价是合理的需求）。
+    // 竖线画在**真实蜡烛与未来槽**上：视窗右侧那段留白是「接下来还没走出来的槽」，
+    // 光标停上去读的是外推出来的时间与光标价位（`future`，2026-12-02 用户「看不到预测的日期和点位」）。
+    // 再往右越过绘图区（价格轴列上）就不画 —— 那里没有列，标出来的时间不属于任何位置。
     const cross = crossRef.current;
     if (cross && cross.index >= rs && cross.index <= re) {
       const x = xOf(cross.index);
@@ -1094,7 +1102,7 @@ export function KlineCanvas({
       ctx.strokeStyle = p.ink;
       ctx.lineWidth = 1.5;
       ctx.setLineDash([6, 6]);
-      if (cross.onBar) vline(ctx, x, mainTop, plotBottom);
+      if (cross.onBar || cross.future) vline(ctx, x, mainTop, plotBottom);
       if (cross.y <= mainBottom) {
         const y = clampNum(cross.y, mainTop, mainBottom);
         hline(ctx, 0, plotW, y);
@@ -1215,18 +1223,21 @@ export function KlineCanvas({
 
     // ── 十字光标的日期标 ──
     // 与横线的价格标成对：两条线各答一个问题（哪个时间 / 哪个价位），不必自己数到轴上去。
-    // 显示条件与竖线一致（`onBar`）：右侧留白里 `indexAt` 会把位置夹回最后一根，
-    // 那时标出来的日期不属于鼠标下那一点。画在时间轴刻度之后 —— 压住同位的刻度文字。
-    if (cross && cross.onBar && cross.index >= rs && cross.index <= re) {
-      const c = list[cross.index];
-      if (c) {
-        const text = formatCandleTime(c.timestamp, minutes);
+    // 真实槽读那根蜡烛的开盘时间；**未来槽**按周期外推（`timeAtIndex` 在末根之外恒按
+    // `intervalMs` 延伸），文案加「预测」、底色换灰 —— 它说的不是已经走出来的行情。
+    // 画在时间轴刻度之后 —— 压住同位的刻度文字。
+    if (cross && (cross.onBar || cross.future) && cross.index >= rs && cross.index <= re) {
+      const stamp = cross.future ? timeAtIndex(list, cross.index, ivMs) : list[cross.index]?.timestamp;
+      if (stamp !== undefined && Number.isFinite(stamp)) {
+        const text = cross.future
+          ? `${PREDICT_PREFIX}${formatCandleTime(stamp, minutes)}`
+          : formatCandleTime(stamp, minutes);
         const w = ctx.measureText(text).width + 8;
         const h = 14;
         // 以竖线为心中、再夹进绘图区：贴着左右边缘时标会被切掉半个字
         const x = clampNum(xOf(cross.index) - w / 2, 0, Math.max(0, plotW - w));
         const y = plotBottom + (TIME_AXIS_H - h) / 2;
-        ctx.fillStyle = p.ink;
+        ctx.fillStyle = cross.future ? p.label : p.ink;
         roundRect(ctx, x, y, w, h, 3);
         ctx.fillStyle = p.paper;
         ctx.fillText(text, x + 4, y + h / 2 + 0.5);
@@ -1918,12 +1929,22 @@ export function KlineCanvas({
       }
       applyCursor(canvas, cursor);
       // 十字光标照常贯穿副图：竖线跨窗格、副图读数带要能读值，那不属于「拖拽/缩放」
-      // `onBar` 管竖线、时间标与顶部读数（右侧留白 / 价格轴上没有蜡烛，那里读最新一根）。
+      // 下标按 `barIndexAt` 取**浮点槽位**再吸附 —— 右侧留白是未来的槽，不许夹回末根
+      // （夹了就只能读已走完的行情，看不到预测日期）。吸附后仍夹进绘图区，
+      // 保证 `xOf(index)` 落在画布内；`onBar` / `future` 分开由真实数据长度判定。
       const px = e.clientX - rect.left;
       const fraction = px / plotW;
-      const index = indexAt(vpRef.current, fraction, n);
-      const onBar = px <= plotW && overDataAt(vpRef.current, fraction, n);
-      crossRef.current = index >= 0 ? { index, y, onBar } : null;
+      const [firstBar, lastBar] = plotRange(vpRef.current, n);
+      const rawBar = barIndexAt(vpRef.current, fraction, n);
+      const index = n > 0 && Number.isFinite(rawBar)
+        ? clampNum(Math.round(rawBar), firstBar, lastBar)
+        : -1;
+      const insidePlot = px <= plotW && index >= firstBar;
+      const onBar = insidePlot && index <= n - 1;
+      const future = insidePlot && index > n - 1;
+      // 与改动前同口径：只要序列非空就留住十字光标（价格轴列上只有横线 + 价签，
+      // 左侧未加载的空白里读价也合理）；竖线只由 `onBar` / `future` 决定。
+      crossRef.current = n > 0 && Number.isFinite(rawBar) ? { index, y, onBar, future } : null;
       draw();
     };
 

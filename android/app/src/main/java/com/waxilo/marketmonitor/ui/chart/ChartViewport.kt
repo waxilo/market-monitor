@@ -235,6 +235,22 @@ data class ChartViewport(
     }
 
     /**
+     * 归一化横坐标（0..1）→ **浮点槽位下标**，是绘制端 `xOf(i) = (i - start + 0.5) * slot`
+     * 的严格反式，**两端都不夹回序列**（可为负、可越出末根）。
+     *
+     * 与 [indexAt] 的分工：那个取整并夹回 `0..barCount-1`，供读数与命中（必须落在真实
+     * K 线上）；本函数给十字光标定位 —— 视窗右侧那段没有蜡烛的留白同样是「未来的槽」，
+     * 光标要能停在上面、读外推出来的时间与价位（2026-12-02 用户「看不到预测的日期和点位」）。
+     *
+     * 空序列返回 NaN：没有序列就没有任何槽位可言。
+     */
+    fun barAt(fraction: Float, barCount: Int): Float {
+        if (barCount <= 0) return Float.NaN
+        val current = clamp(barCount)
+        return plotStart(barCount) - 0.5f + fraction.coerceIn(0f, 1f) * current.visibleBars
+    }
+
+    /**
      * 归一化横坐标反查蜡烛下标，供十字光标取 tooltip。
      *
      * 结果**夹回 `0..barCount-1`**：右侧留白区内按下时几何上落在最后一根之后，
