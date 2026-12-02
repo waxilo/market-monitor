@@ -1527,3 +1527,18 @@ key = kline 口径 + `|oi`，`OI_FRESH_MS = 10s`）。OI 是独立接口、不�
   断口 79 处、刷新后仍虚、再点「虚线」恢复实线且存档里字段消失。
   ❗判据必须看 **alpha**：画布是透明的（底色来自 CSS），空格子读出来是 `rgba(0,0,0,0)`，
   只判 RGB 会把它当纯黑，虚线的空隙全被自己填平（第一版就是这么假通过的：coverage 0.973）。
+
+### 十字光标进右侧「未来区」（2026-12-02）
+- 视窗右侧留白（`rightOffset`，默认 3 根、上限 75% 屏宽）本来就是「未来的槽」，此前
+  被两处夹取挡死：`chartMath.indexAt` 把横坐标夹回末根、`cross.onBar` 又挡住竖线与时间标。
+- 新纯函数 **`barIndexAt(v, fraction, barCount)`** = `xOf(i)=(i-start+0.5)*slot` 的严格反式，
+  **两端不夹**；`crossRef` 加 `future`：`index = clamp(round(bar), rs, re)`，
+  `onBar = index <= n-1`、`future = index > n-1`。`indexAt` 保留（读数与命中仍按真实 K 线）。
+- 未来槽：竖线照画；时间标 `timeAtIndex(list, index, ivMs)` 外推 + 前缀 `PREDICT_PREFIX`
+  = `预测 `、底色 `p.label`（`--muted`）；价格标与顶部 OHLC 不动（未来区仍读最新一根）。
+- ⚠️ 验收脚本里的像素判据**不能拿「ink@0.7 混纸色」的精确值去对**：1.5px 线落在分数像素上
+  会抗锯齿摊成两列半强度，精确值全部漏判。改用「沿 ink→paper 轴的投影 t∈[0.25,1.05] 且
+  三通道一致」，并用**同列基线差值**（多 >=30% 覆盖率）判「竖线出现」—— 右缘那几枚价签
+  本来就在该列占 ~10%，绝对阈值会假失败。
+- 验证：`.workbuddy/tmp/verify-crosshair-future.mjs` 6/6（0.10→0.50、mutedRun=94、
+  真实 K 线 inkRun=69）；放大图确认文案「预测 12-02 10:00」。

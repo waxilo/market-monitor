@@ -996,3 +996,32 @@ Align（`待对齐` → 点一下 → `已对齐 8hEMA50 到 82417.68`）/ Remov
   （新增 `LineDashedMappingTest` 6 项：默认实线、两条路径往返、老行补 0 读成实线）。
   ⚠️ **未真机验收**（沙箱起不了模拟器）：虚线在 2px 线上够不够清楚、竖栏多一枚按钮后
   横屏是否仍放得下，要用户在 MuMu 上看。
+
+### 十字光标进右侧「未来区」（2026-12-02）
+- `ChartViewport` 新增 **`barAt(fraction, barCount): Float`**（`xOf` 的反式、不夹取）；
+  `Crosshair` 加 `onBar: Boolean`，`index` 允许 > size-1（仍夹进 `plot.indices`）。
+- 未来槽时间走 **`ChartModel.slotOpenTime(candles, index, interval)`**（末根开盘 + 相差格数 ×
+  `durationMs`），时间标前缀 `预测 `、底色 `colors.muted`；顶部 OHLC 读数只在 `onBar` 时读该根，
+  `onCrosshairIndexChange` 未来区回报 `null`（K 线详情小条继续读最新）。
+- 单测：`ChartViewportTest`（barAt 102.5/42.5、与 xOf 互逆、indexAt 仍夹末根）+
+  `ChartModelTest`（slotOpenTime 真实/未来/空序列）。`:app:testDebugUnitTest` 通过、
+  `:app:compileDebugKotlin` 通过；**未真机验收**（长按拖到未来区的手感要用户在 MuMu 上试）。
+
+### 直线整根平移：增量口径（2026-12-02）
+- ❗**整根平移必须「算一次增量、两端加同一个」**（`moveTrendBy`），不能每帧把两端各自从像素反算
+  （旧写法）。反算依赖当帧 `slot` / 价格量程，映射在拖动途中变过一次，两端就按不同比例折回去 ⇒
+  **斜率被改写、线变竖**，而且松手就落库（用户报「app 端的直线，移动，线会变成垂直的」）。
+- `trendBase` 存的是**数据锚点**（`TrendLinePixels.dataA/dataB`，`trendPixels()` 直接带
+  `line.anchor1/anchor2`），不是像素；像素只用来算当帧增量。
+- 桌面端一直用增量（`moveTrendLineBy`），所以只有 App 有这个毛病 —— 双端口径现已一致。
+- 单测 `TrendMoveTest`：断言的是**斜率不变量**（下标差 / 价差逐字不变），不是「位置动了」。
+
+### 画线锚点：时间↔下标必须按真实蜡烛插值（2026-12-02）
+- ❗**不要用 `(t - first) / stepMs` 均分折下标**。序列不等距（月线 28~31 天、缺根、翻页空档），
+  误差沿序列累加 ⇒ **小周期画的线切到大周期整体偏移**（用户报障）。
+  一律走 `ChartModel.indexOfTime` / `ChartModel.timeAtIndex`（二分 + 段内插值 + 首尾按 stepMs 外推），
+  与桌面 `chartMath.timeIndexOf` / `timeAtIndex` 同口径。
+- 均分口径**在同一周期内看不出问题**：index→t 与 t→index 用同一套式子，严格互逆、误差自抵消。
+  只有换 `first`/`stepMs`（切周期）时才显形 —— 排查这类问题别只看单周期往返。
+- `stepMs` 现在只服务「首尾之外的外推」，因此 `candles` 与 `interval` 在切周期瞬间短暂错配也不再致命。
+- 单测 `ChartAnchorTest`：断言「折出的是**真实序列下标**」，不是「算出一个数」。
