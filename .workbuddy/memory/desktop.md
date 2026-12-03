@@ -1542,3 +1542,25 @@ key = kline 口径 + `|oi`，`OI_FRESH_MS = 10s`）。OI 是独立接口、不�
   本来就在该列占 ~10%，绝对阈值会假失败。
 - 验证：`.workbuddy/tmp/verify-crosshair-future.mjs` 6/6（0.10→0.50、mutedRun=94、
   真实 K 线 inkRun=69）；放大图确认文案「预测 12-02 10:00」。
+
+## 划线默认形态（2026-12-03）
+- **缺省 = 虚线 + 不挂价签**：手画的水平线 / 两点直线、均线分析代画的线，口径完全一致。
+- `PriceLine.dashed` / `TrendLine.dashed`：**字段缺失 = 虚线**，显式 `false` = 用户改回实线；
+  判断一律 `line.dashed !== false`（KlineCanvas 两处 setLineDash、ChartView 的 selectedDashed）。
+  `setLineDashed` / `setTrendDashed` 也跟着反过来：改虚线删字段、改实线存 false。
+- `lineBadgeVisible(line)` = `line.showBadge === true`。按 origin / 自动备注名分档那套
+  （`AUTO_NOTE` 正则、「用户线显示、系统线隐藏」）已整档删除；`bindPriceLine` 收编时
+  不再钉 `showBadge`（默认是常量，不会因为换身份自己翻面）。
+- 存量存档**不需要迁移**：语义一翻，老线（没有这两个字段）自然读成虚线 + 无价签。
+
+## 主图不画横向网格线（2026-12-03，画布纯白）
+- `KlineCanvas` 主图不再用 `gridLines(mainR)` 铺横线；`drawSkeleton` 里那一份也一起删了
+  （骨架有横条、数据一到横条消失 ⇒ 每次切周期闪一下方格纸），骨架只剩副图分隔线；
+  `SKELETON_RANGE` 常量随之删除。
+- 代价（写进代码注释了）：主图**价位参照只剩右缘浮动价签**（最新价 / 极值 / 十字光标 / 划线价位牌）——
+  右轴固定档位数字 2026-11-15 就已经不画了，所以删网格后图上没有任何固定刻度。
+- `.chart-canvas` 显式 `background: var(--surface)`（浅色主题 = 纯白 #fff），
+  不再靠「canvas 透明、底下卡片透上来」。
+- `p.grid` 现在只服务**副图分隔线 / 零轴**（区块边界，不是方格纸）；副图刻度
+  `gridLines(range,2)` 取首尾两条照旧。
+- Android 未跟改（用户点名桌面端）。

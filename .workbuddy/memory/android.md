@@ -1025,3 +1025,12 @@ Align（`待对齐` → 点一下 → `已对齐 8hEMA50 到 82417.68`）/ Remov
   只有换 `first`/`stepMs`（切周期）时才显形 —— 排查这类问题别只看单周期往返。
 - `stepMs` 现在只服务「首尾之外的外推」，因此 `candles` 与 `interval` 在切周期瞬间短暂错配也不再致命。
 - 单测 `ChartAnchorTest`：断言「折出的是**真实序列下标**」，不是「算出一个数」。
+
+## 划线默认形态（2026-12-03，Room v14）
+- `ChartLine` / `DrawGuideLine` / `AlertPriceLine` / `AlertRule`：`dashed = true`、`showBadge = false` 缺省
+  （`toChartLine` 的 `existing?.x ?: 新默认` 也要跟着改，否则拖动会把新默认改回旧的）。
+- `alert_rule` 新增 `showBadge` 列：预警线早先没有「价签」概念，右轴一律挂。竖栏那枚「价签」
+  现在对 guide / alert 两类线都可用（`badgeOn = guide?.showBadge ?: rule?.showBadge`，
+  `setLineBadge(ref, show)` 按 `LineRef` 分派 → `AlertRepository.setRuleShowBadge`）。
+- **只改 Kotlin 默认值不够**：默认值只管新建的行，存量必须在迁移里刷 ——
+  `MIGRATION_13_14` = ALTER 加列 + `UPDATE chart_line/alert_rule SET dashed=1, showBadge=0`。
