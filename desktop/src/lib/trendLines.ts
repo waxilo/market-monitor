@@ -34,7 +34,8 @@ export interface TrendLine {
    */
   note?: string;
   /**
-   * 画成虚线。与水平线 `PriceLine.dashed` 同一口径：**缺失 = 实线**，只有显式 true 才落字段。
+   * 线型覆盖。与水平线 `PriceLine.dashed` 同一口径：**字段缺失 = 虚线**（划线出生即虚线，
+   * 2026-12-03 用户），显式 `false` = 用户改回了实线，判断一律 `line.dashed !== false`。
    * 纯样式开关，不参与身份、不影响手势命中（命中按几何算，与线型无关）。
    */
   dashed?: boolean;
@@ -83,8 +84,8 @@ function finiteLine(v: unknown): TrendLine | null {
   const line: TrendLine = { a: fa, b: fb };
   const text = normalizeLineNote(note);
   if (text) line.note = text;
-  // 线型：缺失 = 实线，只有显式 true 才落字段（与 PriceLine 的解析同一口径）
-  if (dashed === true) line.dashed = true;
+  // 线型：缺失 = 虚线，只有显式 false（用户改回实线）才落字段（与 PriceLine 的解析同一口径）
+  if (dashed === true || dashed === false) line.dashed = dashed;
   return line;
 }
 
@@ -187,8 +188,8 @@ export function setTrendNote(
 }
 
 /**
- * 改第 index 条的**线型**（实线 / 虚线）。与 `setLineNote` 同口径：改回实线就把字段删掉，
- * 缺省即实线，存档里不留 `dashed: false` 的噪音。
+ * 改第 index 条的**线型**（虚线 / 实线）。缺省即虚线：改回虚线就把字段删掉，
+ * 改实线才落 `dashed: false` —— 存档只留「用户确实动过这一档」的信息。
  */
 export function setTrendDashed(
   lines: readonly TrendLine[],
@@ -198,12 +199,10 @@ export function setTrendDashed(
   if (index < 0 || index >= lines.length) return [...lines];
   return lines.map((l, i) => {
     if (i !== index) return l;
-    if (!dashed) {
-      const copy = { ...l };
-      delete copy.dashed;
-      return copy;
-    }
-    return { ...l, dashed: true };
+    if (!dashed) return { ...l, dashed: false };
+    const copy = { ...l };
+    delete copy.dashed;
+    return copy;
   });
 }
 

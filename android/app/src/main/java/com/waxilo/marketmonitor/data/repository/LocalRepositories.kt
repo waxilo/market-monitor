@@ -107,6 +107,9 @@ class AlertRepositoryImpl(
     override suspend fun setRuleDashed(id: Long, dashed: Boolean) =
         dao.setDashed(id, if (dashed) 1 else 0)
 
+    override suspend fun setRuleShowBadge(id: Long, show: Boolean) =
+        dao.setShowBadge(id, if (show) 1 else 0)
+
     override suspend fun state(ruleId: Long): AlertState = dao.findState(ruleId)?.toDomain() ?: AlertState()
 
     override suspend fun saveState(ruleId: Long, state: AlertState) = dao.upsertStateIfRuleExists(state.toEntity(ruleId))

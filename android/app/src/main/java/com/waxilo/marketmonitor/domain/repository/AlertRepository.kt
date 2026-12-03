@@ -66,6 +66,14 @@ interface AlertRepository {
     /** 只改图上这条线的线型（实线 / 虚线），不动条件、阈值与推送配置。 */
     suspend fun setRuleDashed(id: Long, dashed: Boolean)
 
+    /**
+     * 只改图上这条线右轴价位牌的显隐，不动条件、阈值与推送配置。
+     *
+     * 与 `ChartLineRepository.setShowBadge` 对应：图上的线有两张表（画线 / 预警线），
+     * 竖栏里那枚「价签」按钮对**选中的任何一条线**都得有效。
+     */
+    suspend fun setRuleShowBadge(id: Long, show: Boolean)
+
     suspend fun state(ruleId: Long): AlertState
 
     suspend fun saveState(ruleId: Long, state: AlertState)

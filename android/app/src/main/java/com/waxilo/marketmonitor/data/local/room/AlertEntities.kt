@@ -39,11 +39,16 @@ data class AlertRuleEntity(
     /**
      * 图上这条线画成虚线（1 = 虚线）。纯样式，与 [enabled] / 触发条件都无关。
      *
-     * 老行由迁移补 0 —— 默认实线。注意它是**规则行自己的列**：`AlertRule.toEntity()` 是
-     * 整行 REPLACE，任何「先读规则、改别的字段、再写回」的路径都会把这个值一起带回去，
-     * 所以不能只在建线时写一次就假设它稳（读取一律走 toDomain，值自然跟着走）。
+     * 2026-12-03 起默认 1（划线一律虚线）；老行由 v14 迁移一并刷成 1，
+     * 之后用户改回实线才写 0。注意它是**规则行自己的列**：`AlertRule.toEntity()` 是
+     * 整行 REPLACE，任何「先读规则、改别的字段、再写回」的路径都会把这个值一起带回去。
      */
-    val dashed: Int = 0,
+    val dashed: Int = 1,
+    /**
+     * 图上这条线右轴价位牌的显隐（1 = 显示）。默认 0（划线一律不挂价签），
+     * 与 `ChartLineEntity.showBadge` 同口径，竖栏那枚「价签」对两类线都有效。
+     */
+    val showBadge: Int = 0,
     val createdAt: Long,
 )
 
@@ -103,6 +108,7 @@ fun AlertRuleEntity.toDomain(): AlertRule {
         webhookIds = webhookIds.split(',').mapNotNull { it.trim().toLongOrNull() },
         note = note?.takeIf { it.isNotBlank() },
         dashed = dashed != 0,
+        showBadge = showBadge != 0,
         createdAt = createdAt,
     )
 }
@@ -124,6 +130,7 @@ fun AlertRule.toEntity(): AlertRuleEntity = AlertRuleEntity(
     webhookIds = webhookIds.joinToString(","),
     note = note,
     dashed = if (dashed) 1 else 0,
+    showBadge = if (showBadge) 1 else 0,
     createdAt = createdAt,
 )
 

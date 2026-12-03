@@ -835,12 +835,12 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
     selection?.kind === 'price' ? drawings.priceLines[selection.index] : undefined;
   const selectedTrend =
     selection?.kind === 'trend' ? drawings.trendLines[selection.index] : undefined;
-  /** 选中那条线当前是不是虚线（两种线同一个字段名，取法不同）。 */
+  /** 选中那条线当前是不是虚线（两种线同一个字段名，取法不同；缺省即虚线）。 */
   const selectedDashed =
     selection?.kind === 'price'
-      ? selectedLine?.dashed === true
+      ? selectedLine?.dashed !== false
       : selection?.kind === 'trend'
-        ? selectedTrend?.dashed === true
+        ? selectedTrend?.dashed !== false
         : false;
   const selectedLineLabel = !selection
     ? ''
@@ -1107,7 +1107,7 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
                     title={
                       lineBadgeVisible(selectedLine)
                         ? '隐藏这条线的价位牌（图表右侧那枚悬浮的价格签；只藏价签，线本身还在）'
-                        : '显示这条线的价位牌（图表右侧那枚悬浮的价格签）'
+                        : '显示这条线的价位牌（划线默认不挂价签，需要时逐条打开）'
                     }
                     onClick={() =>
                       drawings.setPriceLineBadge(selection.index, !lineBadgeVisible(selectedLine))
@@ -1116,7 +1116,7 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
                     价签
                   </button>
                 )}
-                {/* 线型：实线 / 虚线。纯样式，与颜色（选中黄 / 告警红 / 普通中性）正交 ——
+                {/* 线型：虚线（缺省）/ 实线。纯样式，与颜色（选中黄 / 告警红 / 普通中性）正交 ——
                     两种线都支持（`dashed` 字段同名），所以横向线、斜线各走各的 setter。 */}
                 <button
                   type="button"
@@ -1125,7 +1125,7 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
                   title={
                     selectedDashed
                       ? '把这条线改回实线'
-                      : '把这条线画成虚线（淡一档，不抢 K 线；颜色与告警都不受影响）'
+                      : '改回虚线（划线的默认线型；颜色与告警都不受影响）'
                   }
                   onClick={() => {
                     if (selection.kind === 'price') {

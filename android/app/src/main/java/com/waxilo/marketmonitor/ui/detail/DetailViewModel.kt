@@ -426,6 +426,7 @@ class DetailViewModel(
                     // 用户写的备注优先；没有备注就露规则名（预警列表里用户自己起的那句）
                     label = rule.note ?: rule.name.takeIf(MaAnalysis::isAutoNote),
                     dashed = rule.dashed,
+                    showBadge = rule.showBadge,
                 )
             }
         if (drag == null) own
@@ -433,9 +434,10 @@ class DetailViewModel(
             ruleId = drag.ruleId,
             price = drag.price.toDouble(),
             dragging = true,
-            // 拖动中的线沿用它的备注与线型：松手前后不闪
+            // 拖动中的线沿用它的备注、线型与价签：松手前后不闪
             label = own.firstOrNull { it.ruleId == drag.ruleId }?.label,
             dashed = own.firstOrNull { it.ruleId == drag.ruleId }?.dashed == true,
+            showBadge = own.firstOrNull { it.ruleId == drag.ruleId }?.showBadge == true,
         )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
@@ -1385,14 +1387,22 @@ class DetailViewModel(
     /**
      * 开关这条线的右轴价位牌（竖栏编辑栏那枚「价签」）。
      *
-     * 默认值在建线时就定了（系统线隐藏、手画线显示），这里存的是用户显式改过的选择；
-     * 自动对齐只挪价位，不会把它改回去。
+     * 默认值在建线时就定了（**一律不挂**，2026-12-03 起手画 / 系统 / 预警线同一口径），
+     * 这里存的是用户显式改过的选择；自动对齐只挪价位，不会把它改回去。
+     *
+     * 图上两条线来自两张表，所以按 [LineRef] 分派 —— 与 [setLineDashed] 同一条理由：
+     * 不能让「同样是线，有的能切价签、有的不能」。
      */
     fun setLineBadge(ref: LineRef, show: Boolean) {
-        if (ref !is LineRef.Guide) return
         viewModelScope.launch {
             try {
-                chartLinesRepo.setShowBadge(ref.lineId, show)
+                when (ref) {
+                    is LineRef.Guide -> chartLinesRepo.setShowBadge(ref.lineId, show)
+                    is LineRef.Alert -> {
+                        val ruleId = ref.ruleId ?: return@launch
+                        alerts.setRuleShowBadge(ruleId, show)
+                    }
+                }
                 showNotice(if (show) "已显示这条线的价签" else "已隐藏这条线的价签")
             } catch (e: CancellationException) {
                 throw e

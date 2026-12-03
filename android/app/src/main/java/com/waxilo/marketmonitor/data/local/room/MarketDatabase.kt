@@ -23,7 +23,7 @@ import com.waxilo.marketmonitor.domain.indicator.MaAnalysis
         AlertLogEntity::class,
         ChartLineEntity::class,
     ],
-    version = 13,
+    version = 14,
     exportSchema = false,
 )
 abstract class MarketDatabase : RoomDatabase() {
@@ -392,6 +392,25 @@ abstract class MarketDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v13 → v14：划线默认形态翻面（2026-12-03 用户：**一律虚线 + 不挂价签**）。
+         *
+         * 两件事必须一起做，只改 Kotlin 默认值不够 —— 默认值只管**新建**的行，
+         * 已有的线在库里仍是 `dashed = 0 / showBadge = 1`，升级后会与新画的线长得不一样：
+         *
+         *  1. `alert_rule` 补一列 `showBadge`（预警线先前没有「价签」这个概念，右轴一律挂）。
+         *     竖栏那枚「价签」要对两类线都有效，两张表就得各有一列，口径同在 `chart_line`。
+         *  2. 全部存量行刷成新默认：`dashed = 1`、`showBadge = 0`。这一步会**覆盖**用户
+         *     11-26 以来手动改过的实线 / 价签选择 —— 用户明确要求「一并改」，视觉一致优先。
+         */
+        private val MIGRATION_13_14 = object : Migration(13, 14) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `alert_rule` ADD COLUMN `showBadge` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("UPDATE `chart_line` SET `dashed` = 1, `showBadge` = 0")
+                db.execSQL("UPDATE `alert_rule` SET `dashed` = 1, `showBadge` = 0")
+            }
+        }
+
         fun create(context: Context): MarketDatabase =
             Room.databaseBuilder(context.applicationContext, MarketDatabase::class.java, NAME)
                 .addMigrations(
@@ -407,6 +426,7 @@ abstract class MarketDatabase : RoomDatabase() {
                     MIGRATION_10_11,
                     MIGRATION_11_12,
                     MIGRATION_12_13,
+                    MIGRATION_13_14,
                 )
                 .build()
     }

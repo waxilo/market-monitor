@@ -34,16 +34,17 @@ data class ChartLineEntity(
     val originKind: String? = null,
     val originInterval: String? = null,
     val originPeriod: Int? = null,
-    /** 右轴价位牌是否显示（1 = 显示）。系统线建线时写 0，用户手画默认 1。 */
-    val showBadge: Int = 1,
+    /** 右轴价位牌是否显示（1 = 显示）。**默认 0**：划线一律不挂价签，需要时逐条打开。 */
+    val showBadge: Int = 0,
     /** 挂着的告警规则 id（null = 不告警）。删线时连它一起收。 */
     val alertRuleId: Long? = null,
     /**
      * 画成虚线（1 = 虚线）。纯样式，与 [showBadge] / [alertRuleId] 互不影响。
      *
-     * 老行由迁移补 0 —— 默认实线，和 v12 之前的行为一致。
+     * **默认 1**（2026-12-03 用户：划线一律虚线）；老行由 v14 迁移一并刷成 1，
+     * 用户改回实线才写 0。
      */
-    val dashed: Int = 0,
+    val dashed: Int = 1,
     val createdAt: Long,
 )
 
@@ -61,7 +62,7 @@ fun ChartLineEntity.toDomain(): ChartLine? {
         p2 = p2?.toBigDecimalOrNull(),
         note = note,
         origin = originOf(originKind, originInterval, originPeriod),
-        // 只有显式的 0 才算「用户关掉价签」：老行没有这一列（迁移补 1），读出来仍是显示
+        // 1 = 显示（默认 0）：这一列存的是「用户有没有要求露价签」，不是「有没有被隐藏」
         showBadge = showBadge != 0,
         alertRuleId = alertRuleId,
         dashed = dashed != 0,

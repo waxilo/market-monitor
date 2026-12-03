@@ -53,15 +53,16 @@ export interface PriceLine {
    */
   origin?: LineOrigin;
   /**
-   * 图表右侧那块悬浮价位牌的显隐。**字段缺失 = 按来源取默认**（见 [lineBadgeVisible]）：
-   * 用户画的线默认显示，均线分析代画的线默认隐藏 —— 面板里刚落下一排均线，右端再挂上
-   * 一排价牌会把图挤满，而那些价位在面板里本来就能读到（2026-11-15 用户）。
-   * 存显式值是为了「每条线单独设置」：同是系统线，用户也可能只想留下其中一条的价牌。
+   * 图表右侧那块悬浮价位牌的显隐。**字段缺失 = 不显示**（见 [lineBadgeVisible]）。
+   *
+   * 2026-12-03 用户把默认翻过来了：**划线一律虚线 + 不挂价签**，不论手画还是系统代画 ——
+   * 图上一排线各挂一枚价牌会把行情读数挤满，而价位在选中那条线之后随时看得到。
+   * 存显式值是为了「每条线单独设置」：想露的那一条打开即可。
    */
   showBadge?: boolean;
   /**
-   * 画成虚线。**字段缺失 = 实线** —— 老存档、新画的线全都落在这里，判断一律
-   * `line.dashed === true`，不要指望有一个 `dashed: false` 的显式取值。
+   * 线型覆盖。**字段缺失 = 虚线** —— 划线出生就是虚线（2026-12-03 用户），判断一律
+   * `line.dashed !== false`；显式 `false` 只有一个来源：用户手动改回实线。
    *
    * 这是一个**纯样式**开关：不参与身份（`origin`）、不影响告警与价签。
    * 虚线只把线画薄一点，语义仍然只在颜色上（选中黄 / 告警红 / 普通中性）。
@@ -111,25 +112,15 @@ export function isSystemLine(line: PriceLine): boolean {
 }
 
 /**
- * 均线面板自动起的备注（`1时MA50` / `1时EMA50`，老存档 `1hEMA50`）。
- *
- * 与 `lib/maAnalysis` 的 `AUTO_NOTE` 同口径，单独写一份是因为本文件是零依赖模型，
- * 而 maAnalysis 反过来依赖它。用在价签默认值上：旧版本存下的系统划线已经丢了 `origin`
- * （当时的解析只认 `ema`，见 `parseOrigin`），只能按备注把它们认出来。
- */
-const AUTO_NOTE = /^\S+(?:EMA|(?<!E)MA)\d+$/;
-
-/**
  * 这条线的价位牌该不该画。
  *
- * 默认值跟着来源走而不是一律显示：系统划线（均线分析代画）一落就是好几条，
- * 右端排一排价牌会盖住行情自己的读数；用户手画的线通常只有一两条，默认露出价位才合用。
- * [PriceLine.showBadge] 有值就按它 —— 每条线都可以单独反过来设。
+ * **默认不画**（2026-12-03 用户：划线一律虚线 + 无价签）。不再按来源分档 —— 早先
+ * 「用户线显示 / 系统线隐藏 / 按自动备注认领」那三路判断已整档删除：默认值本该是一个
+ * 常量，按来源分档只会让「同一条线换了身份，价签自己冒出来」，`bindPriceLine` 还得
+ * 专门把它钉住。想露的那一条在划线区点开即可（[PriceLine.showBadge] 存显式选择）。
  */
 export function lineBadgeVisible(line: PriceLine): boolean {
-  if (line.showBadge != null) return line.showBadge;
-  if (line.origin != null) return false;
-  return !AUTO_NOTE.test(line.note ?? '');
+  return line.showBadge === true;
 }
 
 /** 读一份价目表：坏数据一律丢弃而不是抛错 —— 它是用户右键点出来的，重建成本极低。 */
@@ -164,10 +155,10 @@ export function parseLineStore(raw: string | null): LineStore {
           if (note) line.note = note;
           const origin = parseOrigin(o.origin);
           if (origin) line.origin = origin;
-          // 只有显式的布尔才算「用户设过」；缺失留给来源默认（见 lineBadgeVisible）
+          // 只有显式的布尔才算「用户设过」；缺失 = 不显示（见 lineBadgeVisible）
           if (o.showBadge === true || o.showBadge === false) line.showBadge = o.showBadge;
-          // 线型同理：缺失 = 实线，只有显式 true 才落字段（存档里不留 `dashed: false` 噪音）
-          if (o.dashed === true) line.dashed = true;
+          // 线型同理：缺失 = 虚线，只有显式 false（用户改回实线）才落字段
+          if (o.dashed === true || o.dashed === false) line.dashed = o.dashed;
           return line;
         }
         return null;
@@ -185,6 +176,9 @@ export function parseLineStore(raw: string | null): LineStore {
  * `note` 是**出生备注**（EMA 分析里点一行画线会自动写上「1时EMA50」），
  * `origin` 是**出生身份**（同上，记下它属于哪一档 EMA；手画的不传）。
  * 两者走与 `setLineNote` / `setLineOrigin` 同一套归一化：空值不落字段。
+ *
+ * 线型与价签**不在这里写**：缺省值已经就是「虚线 + 不挂价签」（[PriceLine.dashed] /
+ * [lineBadgeVisible]），落一份跟缺省值相同的显式字段只会在存档里制造噪音。
  */
 export function addPriceLine(
   lines: readonly PriceLine[],
@@ -236,10 +230,10 @@ export function setLineBadge(
 }
 
 /**
- * 开关第 index 条的**线型**（实线 / 虚线）。
+ * 开关第 index 条的**线型**（虚线 / 实线）。
  *
- * 与 `setLineNote` 同一套「空值不落字段」口径：只有虚线才落 `dashed: true`，
- * 改回实线就把字段删掉 —— 缺省即实线，存档里不留 `dashed: false` 这种噪音。
+ * 缺省即虚线：改回虚线就把字段删掉，改实线才落 `dashed: false` —— 存档里只留
+ * 「用户确实动过这一档」的信息，与新画出来的线同一个表示法。
  */
 export function setLineDashed(
   lines: readonly PriceLine[],
@@ -249,9 +243,9 @@ export function setLineDashed(
   if (index < 0 || index >= lines.length) return [...lines];
   return lines.map((l, i) => {
     if (i !== index) return l;
+    if (!dashed) return { ...l, dashed: false };
     const next = { ...l };
-    if (dashed) next.dashed = true;
-    else delete next.dashed;
+    delete next.dashed;
     return next;
   });
 }
@@ -304,12 +298,9 @@ export function bindPriceLine(
   return lines.map((l, i) => {
     if (i !== index) return l;
     const note = l.note ?? normalizeLineNote(target.note);
-    const next: PriceLine = { ...l, price: target.price };
-    /* 收编（原来是手画的线）要把**现在的**价签显隐定下来：`showBadge` 缺省是按来源取的，
-       身份一变成系统线，默认值就从「显示」翻成「隐藏」—— 用户没动过这个开关，
-       却眼看着自己的价签消失了。钉成显式值即可，之后仍可单独改。 */
-    if (l.showBadge == null && l.origin == null) next.showBadge = lineBadgeVisible(l);
-    return withLineFields(next, note, target.origin);
+    /* 价签与线型一概不碰：两者缺省值都是常量（隐 / 虚），换了身份也不会自己翻面，
+       于是不需要像早先那样「收编时把当时的显隐钉成显式值」。 */
+    return withLineFields({ ...l, price: target.price }, note, target.origin);
   });
 }
 

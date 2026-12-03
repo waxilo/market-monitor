@@ -86,12 +86,18 @@ data class AlertRule(
      */
     val note: String? = null,
     /**
-     * 图上这条线画成虚线。纯样式开关（默认实线），不影响判定、推送或重复模式。
+     * 图上这条线画成虚线。纯样式开关（**默认 true = 虚线**，2026-12-03 用户：划线一律虚线），
+     * 不影响判定、推送或重复模式。
      *
      * 与 `ChartLine.dashed` 同一口径 —— 两条存储路径（预警线走本规则、画线走 `chart_line`）
      * 都得有这个字段，否则竖栏里同一枚「线型」按钮在两类线上会表现不一致。
      */
-    val dashed: Boolean = false,
+    val dashed: Boolean = true,
+    /**
+     * 图上这条线右轴的价位牌显不显示。**默认 false**（与 `ChartLine.showBadge` 同口径：
+     * 划线一律不挂价签，需要时在竖栏里逐条打开）。
+     */
+    val showBadge: Boolean = false,
     val createdAt: Long = 0L,
 ) {
     val symbolKey: String get() = "${market.key}:$symbol"

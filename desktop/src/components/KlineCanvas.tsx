@@ -160,7 +160,10 @@ const SEL_HALO_WIDTH = 5;
 const LAST_PRICE_DASH = [4, 3];
 
 /**
- * 用户画线的虚线（`PriceLine.dashed` / `TrendLine.dashed`）：短划 8px、空隙 5px。
+ * 画线的虚线（`PriceLine.dashed` / `TrendLine.dashed`）：短划 8px、空隙 5px。
+ *
+ * 2026-12-03 起这是划线的**默认**线型（缺省虚线，`dashed: false` 才是用户改回实线），
+ * 所以它就是「一条线正常长什么样」的基准，不再是「比基准更淡的一档」。
  *
  * 比最新价那条**长一档**（8/5 对 4/3）：最新价是行情自己画的辅助线、越不抢戏越好；
  * 用户的线是他特意设的，虚着也该读得出「这条线在哪」，太碎会像 K 线上的杂点。
@@ -170,13 +173,6 @@ const LAST_PRICE_DASH = [4, 3];
  * App 侧同值（`DRAW_DASH_LENGTH` / `DRAW_DASH_GAP`）。
  */
 const DRAW_DASH = [8, 5];
-
-/**
- * 骨架网格的量程：**任取一段等距区间**即可 —— 网格的条数与间距由 `gridLines` 的 1-2-5 阶梯
- * 决定，取 (0,1) 恰好落成 6 条等距横线，就是一张「还没有数据的图」该有的样子。
- * 数值本身不参与任何绘制（骨架不画刻度数字），与 App ChartSkeleton 的 SKELETON_RANGE 同值。
- */
-const SKELETON_RANGE: Range = { low: 0, high: 1 };
 
 interface Palette {
   up: string;
@@ -328,19 +324,19 @@ function applyCursor(canvas: HTMLCanvasElement, kind: CursorKind) {
 }
 
 /**
- * 骨架：**还没有数据时先摆好的那张空图**，只有网格与副图分隔线。
+ * 骨架：**还没有数据时先摆好的那张空图**，只剩副图分隔线，主图留白。
  *
  * 与真实图共用 `chartHeights` 的那套几何（主图占多少、每块副图落在哪），
  * 所以它是「这一张图还没填上蜡烛」，而不是另开一张图 —— 数据到位的瞬间只有蜡烛浮现，
  * 版面本身不重排（App 的 ChartSkeleton 是同一思路）。
  *
- * 三条刻意的「不画」：
+ * 四条刻意的「不画」：
+ * - **不画横向网格线**：与真实图同一口径（2026-12-03 起主图不铺方格纸）。早先这里反倒
+ *   比重一档（`--hairline-strong`）画，好透过遮罩看清；现在**一致性优先** ——
+ *   骨架有横条、数据一到横条消失，等于每次切周期都闪一下方格纸；
  * - **不画刻度数字**：还不知道任何价位，画出来只能是编的；
  * - **不画蜡烛 / 均线 / 读数**：没有数据时读数那几行全是 `--`，比留白更吵；
  * - **不画最新价与时间刻度**：没有数据就没有「最新」。
- *
- * 网格量程固定用 `SKELETON_RANGE`，**不吃用户的缩放 / 平移意图** —— 那两个意图是相对量，
- * 套在一段假的量程上只会得到一堆没有意义的线。
  */
 function drawSkeleton(
   ctx: CanvasRenderingContext2D,
@@ -349,23 +345,11 @@ function drawSkeleton(
   gh: ChartHeights,
   paneCount: number,
 ) {
-  const { mainTop, mainH, mainBottom } = gh;
-  // 网格用**重一档**的发丝线（`--hairline-strong`）而不是常规的 `--hairline`：
-  // 它上面还盖着一层半透明遮罩，再淡一档就洗没了（浅色主题实测对比度只剩 3.5%，
-  // 观感退回「一块空白 + 转圈」）。加重之后透过遮罩看，浓淡正好与真实图的网格相当。
+  const { mainBottom } = gh;
+  // 副图分隔线：每块副图的上边界，与真实图同一式（唯一保留的横线 —— 它是**区块边界**）
   ctx.strokeStyle = p.edge;
   ctx.lineWidth = 1;
   ctx.setLineDash([]);
-  ctx.save();
-  ctx.beginPath();
-  ctx.rect(0, mainTop, plotW, mainH);
-  ctx.clip();
-  for (const value of gridLines(SKELETON_RANGE)) {
-    const y = mainTop + toFraction(SKELETON_RANGE, value) * mainH;
-    if (y >= mainTop - 0.5 && y <= mainBottom + 0.5) hline(ctx, 0, plotW, y);
-  }
-  ctx.restore();
-  // 副图分隔线：每块副图的上边界，与真实图同一式
   for (let k = 0; k < paneCount; k++) {
     hline(ctx, 0, plotW, mainBottom + k * SUB_PANE_H + SUB_READOUT_H);
   }
@@ -835,13 +819,10 @@ export function KlineCanvas({
     ctx.rect(0, mainTop, plotW, mh);
     ctx.clip();
 
-    ctx.strokeStyle = p.grid;
-    ctx.lineWidth = 1;
-    ctx.setLineDash([]);
-    for (const value of gridLines(mainR)) {
-      const y = yOf(toFraction(mainR, value), mainTop, mh);
-      if (y >= mainTop - 0.5 && y <= mainBottom + 0.5) hline(ctx, 0, plotW, y);
-    }
+    // 主图**不画横向网格线**（2026-12-03 用户：画布要纯白，不要那几条浅灰横条）。
+    // 早先这里按 1-2-5 阶梯铺满 `gridLines(mainR)`，浅色主题下就是一张方格纸；
+    // 价位参考现在只靠右缘那几枚浮动价签（最新价 / 极值 / 十字光标 / 划线价位牌）。
+    // 副图的分隔线与零轴仍走 `p.grid`（见下面副图那段）—— 那是**区块边界**，不是方格纸。
 
     ctx.lineWidth = 1;
     for (let i = rs; i <= re; i++) {
@@ -882,8 +863,8 @@ export function KlineCanvas({
     }
 
     // 下面这一整段（水平线 / 两点直线 / 半截直线预览）的**线型由每条线自己决定**
-    // （`dashed`，2026-11-26 起可切）。进段先清掉残留 dash —— 别让上面某个绘制分支的
-    // 虚线渗进「用户没要求虚线」的那一条；段内每条线画完也各自复位。
+    // （`dashed`，缺省虚线、`false` 才是用户改回的实线）。进段先清掉残留 dash —— 别让
+    // 上面某个绘制分支的虚线渗进来；段内每条线画完也各自复位。
     ctx.setLineDash([]);
 
     // 用户画的水平线横贯主图，压在 K 线/均线之上、最新价之下
@@ -916,7 +897,8 @@ export function KlineCanvas({
         const picked = index === selPrice;
         const color = picked ? p.line : line.alert ? p.down : p.plain;
         // 线型：发光与线身用**同一套 dash**，否则虚线下面垫着一条实心的光，看着还是实线。
-        ctx.setLineDash(line.dashed ? DRAW_DASH : []);
+        // `!== false` 而不是 `=== true`：缺省即虚线，只有用户手动改回实线才落 false。
+        ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
         if (picked) {
           ctx.globalAlpha = SEL_HALO_ALPHA;
           ctx.strokeStyle = color;
@@ -957,7 +939,7 @@ export function KlineCanvas({
       const color = picked ? p.line : p.plain;
       ctx.strokeStyle = color;
       ctx.lineWidth = W_DRAW_LINE;
-      ctx.setLineDash(line.dashed ? DRAW_DASH : []);
+      ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
       infiniteLine(a.x, a.y, b.x, b.y);
       ctx.setLineDash([]);
       // 备注挂在**看得见的那个锚点**旁：A 被判出绘图区（线画到未来/过去很远）就换 B ——
@@ -1113,8 +1095,9 @@ export function KlineCanvas({
 
     // ── 价格刻度 ──
     // 右侧价格轴**不画固定档位的数字**（2026-11-15 用户）：这一列只留动态价签
-    // （最新价 / 极值 / 十字光标）。网格线照旧（见上面的 `gridLines(mainR)`），
-    // 档位本身还能看见，只是不再拿一串跟着缩放重排的数字去挤右轴。
+    // （最新价 / 极值 / 十字光标 / 划线价位牌）。
+    // **主图也没有横向网格线**（2026-12-03 用户：画布纯白，不要浅灰横条）——
+    // 于是主图的价位参照只剩上面那几枚浮动价签，屏幕上那几条价就是这三类读数。
     // 副图的指标刻度不在此列，见下。
 
     // 副图刻度：每块只取首尾两条，块本来就矮

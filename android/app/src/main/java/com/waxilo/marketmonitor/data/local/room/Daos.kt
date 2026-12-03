@@ -210,6 +210,10 @@ interface AlertDao {
     @Query("UPDATE alert_rule SET dashed = :dashed WHERE id = :id")
     suspend fun setDashed(id: Long, dashed: Int)
 
+    /** 只改右轴价位牌的显隐（1 = 显示），与 [setDashed] 同一条理由。 */
+    @Query("UPDATE alert_rule SET showBadge = :show WHERE id = :id")
+    suspend fun setShowBadge(id: Long, show: Int)
+
     @Query("DELETE FROM alert_rule WHERE id = :id")
     suspend fun deleteRule(id: Long)
 

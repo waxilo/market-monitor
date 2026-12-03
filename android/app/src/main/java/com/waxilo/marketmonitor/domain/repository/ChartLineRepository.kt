@@ -50,10 +50,11 @@ data class ChartLine(
     /**
      * 右轴那枚价位牌显不显示。
      *
-     * 默认值按来源分：用户手画的线显示（一两条，价位是重点），系统线隐藏
-     * （均线一次落好几条，右轴排一排价牌会盖住行情读数，而价位在面板里本来就能读到）。
+     * 2026-12-03 用户把默认翻过来了：**划线一律虚线 + 不挂价签**，手画与系统代画同一条口径 ——
+     * 图上一排线各挂一枚价牌会把行情读数挤满，而价位在选中那条线之后随时看得到。
+     * 每条线仍可单独打开（竖栏编辑栏那枚「价签」）。
      */
-    val showBadge: Boolean = true,
+    val showBadge: Boolean = false,
     /**
      * 这条线挂着的告警规则 id。**null = 不告警**（默认）。
      *
@@ -63,11 +64,12 @@ data class ChartLine(
      */
     val alertRuleId: Long? = null,
     /**
-     * 画成虚线。**默认 false = 实线**（与桌面端 `dashed` 缺省同口径）。
+     * 画成虚线。**默认 true = 虚线**（与桌面端 `dashed` 缺省同一口径：划线出生即虚线，
+     * 只有用户手动改回实线才是 false）。
      *
      * 纯样式开关：不进身份、不影响告警、不影响价签，自动对齐也照旧只挪价位。
      */
-    val dashed: Boolean = false,
+    val dashed: Boolean = true,
     val createdAt: Long,
 )
 

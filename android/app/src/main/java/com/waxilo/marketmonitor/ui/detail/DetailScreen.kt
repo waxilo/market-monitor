@@ -738,8 +738,9 @@ private fun FullscreenChart(
                 editing = selectedLine != null,
                 // 这条线有没有备注：编辑栏那枚「备注」据此换色，一眼看出写过没写过
                 hasNote = selectedNote.isNotEmpty(),
-                // 价签 / 告警的当前值与可用性：null = 这条线没有这一档（见 selectedGuide 的说明）
-                badgeOn = selectedGuide?.showBadge,
+                // 价签 / 告警的当前值与可用性：null = 这条线没有这一档
+                // （告警只对挂得上规则的线开放；价签两类线都有 —— 两张表各有一列）
+                badgeOn = selectedGuide?.showBadge ?: selectedRule?.showBadge,
                 alertOn = selectedGuide?.takeIf { it.origin != null }?.let { it.alertRuleId != null },
                 // 线型：两类线各有各的表，但用户眼里只有「这一条线」
                 dashedOn = when {
@@ -748,7 +749,8 @@ private fun FullscreenChart(
                     else -> null
                 },
                 onToggleBadge = {
-                    selectedLine?.let { viewModel.setLineBadge(it, !(selectedGuide?.showBadge ?: true)) }
+                    val now = selectedGuide?.showBadge ?: selectedRule?.showBadge ?: false
+                    selectedLine?.let { viewModel.setLineBadge(it, !now) }
                 },
                 onToggleAlert = {
                     selectedLine?.let { viewModel.setLineAlert(it, selectedGuide?.alertRuleId == null) }

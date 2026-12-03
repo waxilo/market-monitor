@@ -125,8 +125,10 @@ data class AlertPriceLine(
      * 优先于自动名。null = 不挂牌。
      */
     val label: String? = null,
-    /** 画成虚线（规则行自己的 `dashed` 列，与 `ChartLine.dashed` 同一口径）。 */
-    val dashed: Boolean = false,
+    /** 画成虚线（规则行自己的 `dashed` 列，与 `ChartLine.dashed` 同一口径；缺省虚线）。 */
+    val dashed: Boolean = true,
+    /** 右轴那枚价位牌的显隐（规则行自己的 `showBadge` 列；缺省不挂）。 */
+    val showBadge: Boolean = false,
 )
 
 /**
@@ -204,10 +206,10 @@ data class DrawGuideLine(
      * 与桌面端同口径：红＝会响、中性＝只是记号。
      */
     val alert: Boolean = false,
-    /** 右轴那枚价位牌显不显示。 */
-    val showBadge: Boolean = true,
-    /** 画成虚线（用户自己的线型选择，与颜色正交）。 */
-    val dashed: Boolean = false,
+    /** 右轴那枚价位牌显不显示（缺省不挂 — 划线一律不挂价签，需要时逐条打开）。 */
+    val showBadge: Boolean = false,
+    /** 画成虚线（**缺省即虚线**，用户手动改回实线才是 false；与颜色正交）。 */
+    val dashed: Boolean = true,
 )
 
 /**
@@ -295,9 +297,9 @@ fun DrawGuideLine.toChartLine(
         kind = kind,
         note = existing?.note,
         origin = existing?.origin,
-        showBadge = existing?.showBadge ?: true,
+        showBadge = existing?.showBadge ?: false,
         alertRuleId = existing?.alertRuleId,
-        dashed = existing?.dashed ?: false,
+        dashed = existing?.dashed ?: true,
         createdAt = existing?.createdAt ?: createdAt,
     )
     return when (kind) {
@@ -2505,7 +2507,7 @@ private data class LineBadge(
     val price: Double,
     val alert: Boolean,
     val note: String?,
-    val showBadge: Boolean = true,
+    val showBadge: Boolean = false,
     /** 这一条是不是**当前选中**的线：选中时牌子随线转黄（与图上同一套三档色）。 */
     val selected: Boolean = false,
 )
@@ -2516,8 +2518,9 @@ private data class LineBadge(
  * 右轴那一列住户（自下而上）：网格刻度 → 行情读数（最新价 / 极值 / 十字光标）→ 划线价牌，
  * 全部右对齐到画布右缘，读起来才是「一列数字」。备注仍串在线的左端（图上一眼从左边读起）。
  * 均线分析画的线名字形如 `8时EMA50`，不挂牌的话图上一排线分不清哪根是哪一档 ——
- * 但那只是备注牌；**价位牌默认不挂**（2026-11-26 用户）：一次落好几条，右轴排一排价签
- * 会把行情读数挤满，而价位在面板里本来就能读到。每条线可以单独把价签打开。
+ * 但那只是备注牌；**价位牌默认不挂**（2026-12-03 用户：划线一律虚线 + 无价签，
+ * 手画与系统代画同一条口径）。一次落好几条时右轴排一排价签会把行情读数挤满，
+ * 而价位在选中那条线之后随时看得到。每条线可以单独把价签打开。
  *
  * 落位只裁边不避让：太近就叠住，谁压谁交给书写顺序。
  */
@@ -2548,6 +2551,7 @@ private fun BoxScope.LineBadges(
                     price = it.price,
                     alert = true,
                     note = it.label,
+                    showBadge = it.showBadge,
                     selected = selected is LineRef.Alert && selected.ruleId != null &&
                         selected.ruleId == it.ruleId,
                 ),
