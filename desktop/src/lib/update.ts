@@ -14,6 +14,15 @@ export const MIRRORS = [
 const MIRROR_KEY = 'mm.updateMirror';
 const LAST_CHECK_KEY = 'mm.updateLastCheck';
 const READY_DISMISS_KEY = 'mm.updateReadyDismissed';
+const AUTO_INSTALL_KEY = 'mm.updateAutoInstall';
+const AUTO_INSTALL_FIRED_KEY = 'mm.updateAutoInstallFired';
+
+/**
+ * 凌晨自动安装的目标时刻（本地时区小时）：每天 5 点。
+ * 定在凌晨既不打扰看盘，也躲开晚高峰 —— 实测晚高峰直连 GitHub 只有 ~28 KB/s，
+ * 凌晨的 GitHub 直连通常快一个量级，下载这件事本身就该挪到这个时段。
+ */
+export const AUTO_INSTALL_HOUR = 5;
 
 /**
  * 启动时的静默检查节流。
@@ -56,6 +65,30 @@ export function readReadyDismissed(): string {
 
 export function writeReadyDismissed(version: string) {
   localStorage.setItem(READY_DISMISS_KEY, version);
+}
+
+/** 每天凌晨 5 点自动安装更新的开关（默认关；开启后当天成功装过就不再触发）。 */
+export function readAutoInstall(): boolean {
+  return localStorage.getItem(AUTO_INSTALL_KEY) === '1';
+}
+
+export function writeAutoInstall(on: boolean) {
+  localStorage.setItem(AUTO_INSTALL_KEY, on ? '1' : '0');
+}
+
+/** 今天（本地日期）已经成功触发过自动安装的标记；同一天只装一次。 */
+export function readAutoInstallFired(): string {
+  return localStorage.getItem(AUTO_INSTALL_FIRED_KEY) ?? '';
+}
+
+export function markAutoInstallFired(day: string) {
+  localStorage.setItem(AUTO_INSTALL_FIRED_KEY, day);
+}
+
+/** 本地日期 YYYY-MM-DD。 */
+export function localDay(now: Date = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, '0');
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 export interface UpdateInfo {
