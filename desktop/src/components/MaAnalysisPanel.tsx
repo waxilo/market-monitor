@@ -22,6 +22,7 @@ import {
 import type { PriceLine } from '../lib/priceLines';
 import { maSlotColors, type MaColors } from '../lib/chartSeries';
 import { intervalLabel, minutesOf } from '../lib/intervals';
+import { WARM_FRESH_MS } from '../lib/klineWarm';
 import { changeClass, displaySymbol, formatChange, formatPrice } from '../lib/format';
 import { useSourceKey } from '../lib/sources';
 
@@ -313,6 +314,17 @@ export function MaAnalysisPanel({
   });
   /** 有取数在飞。**只喂给按钮与首次加载文案**，不拿来遮表格（遮了就回到「清空刷新」）。 */
   const [refreshing, setRefreshing] = useState(true);
+  /**
+   * 这一轮要不要**强制真取**（手动点「刷新」按钮 = true）。
+   *
+   * 新鲜度分两档（2026-12-05 用户「均线分析也参与预热」）：
+   * - 打开 / 切配置 / 每分钟自动刷新 → `freshMs = WARM_FRESH_MS`：预热（`klineWarm`，60s 一轮、
+   *   按分析根数暖）刚暖过的直接命中缓存，**开面板瞬时出表**，数据新旧与原来的自轮询持平；
+   * - 手动「刷新」→ `freshMs = 0`：点了就真的去取，吃缓存等于「点了没动」，会被当成坏了。
+   *
+   * 用 ref 不用 state：它只是给下一轮取数带的一句话，不该触发渲染。
+   */
+  const forceRealRef = useRef(false);
   /** 已回几个周期（只有首次取数时看得到，之后表已经在那儿了）。 */
   const [done, setDone] = useState(0);
   /** 递增一次 = 重取（「刷新」按钮与每分钟的自动刷新共用这一条路）。 */
@@ -371,6 +383,11 @@ export function MaAnalysisPanel({
     let finished = 0;
     // 一次取多少根：至少与图上一段历史同长（见 lib/maAnalysis 的头注）
     const barCount = analysisWindow(periods);
+    // 手动「刷新」这一轮要真取（读走即清，别让下一轮自动刷新也跟着强制）。
+    // 预热已经按分析根数暖着同一批周期（见 ChartView 的 warmWant），开面板 / 自动刷新
+    // 那几轮 60s 内的缓存直接命中，不再等一轮往返。
+    const forceReal = forceRealRef.current;
+    forceRealRef.current = false;
     setRefreshing(true);
     setDone(0);
 
@@ -378,14 +395,15 @@ export function MaAnalysisPanel({
       try {
         // 统一入口（`lib/klineStore`）：这一轮取回来的会落进周期缓存，切周期时直接就能用；
         // 图表正在飞同一个周期时也搭同一趟车。
-        // `freshMs: 0` —— 「刷新」必须真的去取，命中缓存等于没刷；`notify` 让图表静默合并。
+        // `freshMs`：手动刷新 = 0（必须真的去取）；其余（打开 / 切配置 / 自动刷新）=
+        // WARM_FRESH_MS —— 预热暖过的直接吃缓存。
         const bars = await loadKlines({
           market,
           symbol,
           source,
           interval,
           want: barCount,
-          freshMs: 0,
+          freshMs: forceReal ? 0 : WARM_FRESH_MS,
           notify: true,
         });
         return { interval, bars };
@@ -770,7 +788,10 @@ export function MaAnalysisPanel({
                     updatedAt ? `；上次 ${clockText(updatedAt)} 更新` : ''
                   }）`
             }
-            onClick={() => setSeq((n) => n + 1)}
+            onClick={() => {
+              forceRealRef.current = true;
+              setSeq((n) => n + 1);
+            }}
           >
             {refreshing ? `刷新中 ${done}/${intervals.length}` : '刷新'}
           </button>

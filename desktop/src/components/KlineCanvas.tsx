@@ -54,7 +54,6 @@ import {
   chartHeights,
   READOUT_LINE,
   READOUT_PAD,
-  SUB_PANE_H,
   SUB_READOUT_H,
   TIME_AXIS_H,
   type ChartHeights,
@@ -94,7 +93,7 @@ const READOUT_GAP = 10;
 const MAX_TIME_LABELS = 6;
 const TIME_LABEL_GAP = 12;
 const AXIS_MIN_GAP = 13;
-const FONT = '10px ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace';
+const FONT = '11px ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace';
 /** 画线备注的字体：比刻度大一号 —— 它是给人读的句子，不是刻度。 */
 const NOTE_FONT = '11px ui-monospace, SFMono-Regular, Consolas, "Courier New", monospace';
 
@@ -349,7 +348,7 @@ function drawSkeleton(
   ctx.lineWidth = 1;
   ctx.setLineDash([]);
   for (let k = 0; k < paneCount; k++) {
-    hline(ctx, 0, plotW, mainBottom + k * SUB_PANE_H + SUB_READOUT_H);
+    hline(ctx, 0, plotW, mainBottom + k * gh.paneH + SUB_READOUT_H);
   }
 }
 
@@ -750,6 +749,10 @@ export function KlineCanvas({
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
+    // 折线圆头圆角（2026-12-05 皮肤级改造）：MA/EMA 的 polyline 转折不再出毛刺尖角，
+    // 这是「专业感」最便宜的一档 —— 只影响描边，不影响 fillRect 的蜡烛/量柱。
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
     ctx.font = FONT;
     ctx.textBaseline = 'middle';
     const p = readPalette();
@@ -1048,8 +1051,8 @@ export function KlineCanvas({
 
     // ── 副图：分隔线 + 零轴 + 柱 + 线 ──
     s.subPanes.forEach((pane, k) => {
-      const paneTop = mainBottom + k * SUB_PANE_H + SUB_READOUT_H;
-      const paneH = SUB_PANE_H - SUB_READOUT_H;
+      const paneTop = mainBottom + k * gh.paneH + SUB_READOUT_H;
+      const paneH = gh.paneH - SUB_READOUT_H;
       const range = subRs[k];
       ctx.save();
       ctx.beginPath();
@@ -1064,7 +1067,8 @@ export function KlineCanvas({
       }
       if (pane.bars) {
         const zero = yOf(toFraction(range, clampNum(0, range.low, range.high)), paneTop, paneH);
-        ctx.globalAlpha = 0.8;
+        // 量柱永远比蜡烛淡一档（币安做法）：0.55 —— 它是背景性的量能参照，不抢主图
+        ctx.globalAlpha = 0.55;
         for (let i = rs; i <= re; i++) {
           const value = pane.bars[i];
           if (value === undefined || Number.isNaN(value)) continue;
@@ -1100,9 +1104,9 @@ export function KlineCanvas({
     const cross = crossRef.current;
     if (cross && cross.index >= rs && cross.index <= re) {
       const x = xOf(cross.index);
-      ctx.globalAlpha = 0.7;
+      ctx.globalAlpha = 0.9;
       ctx.strokeStyle = p.ink;
-      ctx.lineWidth = 0.5;
+      ctx.lineWidth = 1;
       ctx.setLineDash([6, 6]);
       if (cross.onBar || cross.future) vline(ctx, x, mainTop, plotBottom);
       if (cross.y <= mainBottom) {
@@ -1126,8 +1130,8 @@ export function KlineCanvas({
     // 所以淡淡的压在柱子上 —— 这也是币安 / TradingView 在窄屏上的取舍（读数优先于柱子）。
     s.subPanes.forEach((pane, k) => {
       const range = subRs[k];
-      const paneTop = mainBottom + k * SUB_PANE_H + SUB_READOUT_H;
-      const paneH = SUB_PANE_H - SUB_READOUT_H;
+      const paneTop = mainBottom + k * gh.paneH + SUB_READOUT_H;
+      const paneH = gh.paneH - SUB_READOUT_H;
       const ticks = gridLines(range, 2);
       let lastTickY = -Infinity;
       for (const value of ticks.length ? [ticks[0], ticks[ticks.length - 1]] : []) {
@@ -1240,17 +1244,21 @@ export function KlineCanvas({
       }
     }
 
-    // ── 读数（主图右上角）──
-    // 不占版面：主图从画布顶端开始画，读数叠在图上；**常在** —— 指针落在有数据的某一列
-    // 就读那一根（只认横坐标，纵坐标不参与，2026-11-03 用户拍板），其余时候读最新一根。
-    // 右侧留白 / 价格轴 / 指针离开画布都算「不在任何一根上」，读最新。
-    // 整块靠绘图区右缘（紧邻价格轴）：左半边让给 K 线本身，最近的行情读数在视线落点处
-    // （2026-11-15 用户要求从左上挪到右侧）。
+    // ── 读数（鼠标跟随悬浮窗，2026-12-05 二次改版）──
+    // 曾经**常驻**主图右上角（2026-11-15 从左上挪到右侧），用户改版：整块**跟随指针**，
+    // 指针离开画布就消失；**纵线落在没有 K 线的位置（未来槽 / 留白）也不展示**。
+    // 悬停列读那根（只认横坐标、纵坐标不参与，2026-11-03 口径不变）。
+    // 位置：默认指针**右上**（右 14 / 上 ~10px），快出右缘翻到指针左侧、快出顶缘翻到下方，
+    // 再整体夹回绘图区 —— 不出画布、也不把指针压在牌底下。副图读数（各副图左上角）不跟。
     // 底下垫一层 86% 纸色的圆角薄垫，压在蜡烛 / 布林线上也读得清 ——
     // 无描边、无阴影，它是浮在图上的一块读数，不是卡片。
     const reading = !!cross && cross.onBar && cross.index >= rs && cross.index <= re;
     const idx = reading && cross ? clampNum(cross.index, 0, n - 1) : n - 1;
-    const rows: TextSegment[][] = [candleRowSegments(list[idx], list[idx - 1], dec, minutes, p)];
+    // K 线详情**一个数据一行**（2026-12-05 用户）：时间 / 开 / 高 / 低 / 收 / 较上根
+    // 各占一行，不再挤成一长条 —— candleRowSegments 本来就一段一色，拆行后配色原样保留。
+    const rows: TextSegment[][] = candleRowSegments(list[idx], list[idx - 1], dec, minutes, p).map(
+      (seg) => [seg],
+    );
     for (const family of families) {
       rows.push(
         family.map((line) => ({
@@ -1261,34 +1269,44 @@ export function KlineCanvas({
     }
     const padX = 6;
     const padY = READOUT_PAD / 2;
-    const plateRight = plotW - READOUT_X;
-    const plateY = mainTop + 4;
     const plateW = Math.min(
       Math.max(...rows.map((row) => textSegmentsWidth(ctx, row))) + padX * 2,
-      plateRight - (READOUT_X - padX),
+      plotW - (READOUT_X - padX) * 2,
     );
-    const plateX = plateRight - plateW;
-    const textX = plateX + padX;
     const plateH = padY * 2 + READOUT_LINE * rows.length;
+    // 悬浮窗只认**真实蜡烛**（2026-12-05 用户）：纵线落在未来槽 / 右侧留白（没有 K 线）
+    // 就不展示 —— 那里读出来的是「最新一根」，和光标位置对不上，反而误导。
+    if (cross && cross.onBar && cross.index >= rs && cross.index <= re) {
+      const GAP = 14;
+      const px = xOf(cross.index);
+      const py = clampNum(cross.y, mainTop, plotBottom);
+      let plateX = px + GAP;
+      let plateY = py - plateH - GAP * 0.7;
+      if (plateX + plateW > plotW - 2) plateX = px - GAP - plateW; // 右缘翻左
+      if (plateY < mainTop + 2) plateY = py + GAP * 0.7; // 顶缘翻下
+      plateX = clampNum(plateX, 2, Math.max(2, plotW - plateW - 2));
+      plateY = clampNum(plateY, mainTop + 2, Math.max(mainTop + 2, plotBottom - plateH - 2));
+      const textX = plateX + padX;
 
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(plateX, plateY, plateW, plateH);
-    ctx.clip();
-    ctx.globalAlpha = 0.86;
-    ctx.fillStyle = p.paper;
-    roundRect(ctx, plateX, plateY, plateW, plateH, 6);
-    ctx.globalAlpha = 1;
-    rows.forEach((row, r) => {
-      drawTextSegments(ctx, row, textX, plateY + padY + READOUT_LINE * r + READOUT_LINE / 2);
-    });
-    ctx.restore();
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(plateX, plateY, plateW, plateH);
+      ctx.clip();
+      ctx.globalAlpha = 0.86;
+      ctx.fillStyle = p.paper;
+      roundRect(ctx, plateX, plateY, plateW, plateH, 6);
+      ctx.globalAlpha = 1;
+      rows.forEach((row, r) => {
+        drawTextSegments(ctx, row, textX, plateY + padY + READOUT_LINE * r + READOUT_LINE / 2);
+      });
+      ctx.restore();
+    }
     s.subPanes.forEach((pane, k) => {
       drawSegments(
         ctx,
         pane.readoutAt(idx, dec),
         READOUT_X,
-        mainBottom + k * SUB_PANE_H + SUB_READOUT_H / 2,
+        mainBottom + k * gh.paneH + SUB_READOUT_H / 2,
         p,
       );
     });

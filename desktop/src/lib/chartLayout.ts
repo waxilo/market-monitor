@@ -19,12 +19,28 @@
 export const AXIS_GUTTER = 2;
 /** 底部时间刻度带高度。 */
 export const TIME_AXIS_H = 18;
-/** 悬浮读数（画在主图左上角、叠在蜡烛之上）的每行行高。 */
-export const READOUT_LINE = 12;
+/** 悬浮读数（画在主图左上角、叠在蜡烛之上）的每行行高（字号 11px 后从 12 提到 14）。 */
+export const READOUT_LINE = 14;
 /** 悬浮读数的上下内边距合计。 */
 export const READOUT_PAD = 6;
 /** 每块副图的总高（含它自己的读数行）。 */
-export const SUB_PANE_H = 110;
+/**
+ * 副图单块高度的**首帧回退值**（容器还没量到尺寸时给一个稳定值），
+ * 正常运行时副图高度走 `paneHeight` 的自适应公式 —— 这个数不再是版面常量。
+ */
+const PANE_H_FALLBACK = 110;
+
+/**
+ * 副图单块高度（含读数行）：**按可视区自适应**（2026-12-05 皮肤级改造）。
+ *
+ * 曾经是常量 `SUB_PANE_H = 110`：大屏上三块副图加起来才 330px，主图吃掉一整屏的
+ * 三分之二，副图扁成一长条；小屏上又把主图挤到下限。改为 `clamp(90, availH×16%, 150)`
+ * —— 大屏副图跟着长个、小屏保住 90px 下限，主图仍吃剩余空间（分配规则不变）。
+ */
+export function paneHeight(availH: number): number {
+  if (availH <= 0) return PANE_H_FALLBACK;
+  return Math.round(Math.min(150, Math.max(90, availH * 0.16)));
+}
 /** 副图读数行高度（与 `SUB_PANE_H` 的差就是真正画指标的高度）。 */
 export const SUB_READOUT_H = 16;
 /** 主图高度下限：再矮就数不清 K 线了。 */
@@ -35,7 +51,9 @@ export interface ChartHeights {
   mainTop: number;
   mainH: number;
   mainBottom: number;
-  /** 主图以下的副图区总高（刚性，每块 `SUB_PANE_H`）。 */
+  /** 每块副图的实际高度（含读数行）：自适应值，`k × paneH` 定出每块的顶部。 */
+  paneH: number;
+  /** 主图以下的副图区总高（`paneCount × paneH`）。 */
   subPanesH: number;
   /** 画布总高（写进 canvas 的 style.height）。 */
   totalH: number;
@@ -47,8 +65,8 @@ export interface ChartHeights {
  * 把可视区高度分给 主图 / 副图 / 时间轴。**读数不参与分配**：它悬浮在主图左上角，
  * 不占版面，主图因此从画布顶端开始画。
  *
- * 分配规则：**主图吃掉所有剩余空间**（只保留下限 `MAIN_MIN`），副图区刚性、
- * 每块固定 `SUB_PANE_H`。曾经的规则是主图在 [`MAIN_MIN`, 420] 内收放，两个坑：
+ * 分配规则：**主图吃掉所有剩余空间**（只保留下限 `MAIN_MIN`），副图区每块
+ * `paneHeight(availH)` 自适应。曾经的规则是主图在 [`MAIN_MIN`, 420] 内收放，两个坑：
  *
  *   ① 上限在没有副图时也生效 ⇒ 默认窗口（可视 652）画布只有 456px，图表区底下
  *      空掉 196px（大窗口空 376px）—— 「没选指标时主图不吃满」。
@@ -62,7 +80,8 @@ export interface ChartHeights {
  * `availH <= 0` 表示还没量到容器（首帧），按主图下限给一个稳定值。
  */
 export function chartHeights(availH: number, subPaneCount: number): ChartHeights {
-  const subPanesH = subPaneCount * SUB_PANE_H;
+  const paneH = paneHeight(availH);
+  const subPanesH = subPaneCount * paneH;
   const mainH = availH > 0 ? Math.max(MAIN_MIN, availH - subPanesH - TIME_AXIS_H) : MAIN_MIN;
   const mainTop = 0;
   const mainBottom = mainTop + mainH;
@@ -71,6 +90,7 @@ export function chartHeights(availH: number, subPaneCount: number): ChartHeights
     mainTop,
     mainH,
     mainBottom,
+    paneH,
     subPanesH,
     totalH,
     overflow: availH > 0 ? Math.max(0, totalH - availH) : 0,

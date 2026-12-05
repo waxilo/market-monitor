@@ -20,15 +20,18 @@
   --ink: #edf0f5;
   --muted: #9099a8;
   --flat: #9099a8;
-  --hairline: #232833;
+  --hairline: #1e222c;
   --hairline-strong: #353c49;
-  --up: #17c98a;
-  --down: #f0435a;
-  --flash-up: rgba(23, 201, 138, 0.1);
-  --flash-down: rgba(240, 67, 90, 0.1);
+  /* 涨跌色：跌 = 币安红、涨 = TradingView 绿（2026-12-05 二次定版：
+     币安绿 #0ecb81 用户嫌太亮，换 TV 的深一档 #089981，两套主题同色相）。
+     flash / ema-on 是它们的 rgba 派生，改色时一起动。 */
+  --up: #089981;
+  --down: #f6465d;
+  --flash-up: rgba(8, 153, 129, 0.1);
+  --flash-down: rgba(246, 70, 93, 0.1);
   /* EMA 面板选中行：告警线同款红，比 flash 更实 —— 一眼看出「这一档画过」 */
-  --ema-on: rgba(240, 67, 90, 0.24);
-  --ema-on-hover: rgba(240, 67, 90, 0.32);
+  --ema-on: rgba(246, 70, 93, 0.24);
+  --ema-on-hover: rgba(246, 70, 93, 0.32);
   --accent: #f7b90c;
   --on-accent: #241a00;
   /* 用户画线（水平线 / 两点直线）**三档语义**（2026-11-26 定，与 App 同一套）：
@@ -76,12 +79,12 @@
   --flat: #6b7383;
   --hairline: #e7e9ef;
   --hairline-strong: #d5d9e2;
-  --up: #0ea472;
-  --down: #e02f45;
-  --flash-up: rgba(14, 164, 114, 0.08);
-  --flash-down: rgba(224, 47, 69, 0.08);
-  --ema-on: rgba(224, 47, 69, 0.15);
-  --ema-on-hover: rgba(224, 47, 69, 0.22);
+  --up: #089981;
+  --down: #f6465d;
+  --flash-up: rgba(8, 153, 129, 0.08);
+  --flash-down: rgba(246, 70, 93, 0.08);
+  --ema-on: rgba(246, 70, 93, 0.15);
+  --ema-on-hover: rgba(246, 70, 93, 0.22);
   --accent: #f0b90b;
   --on-accent: #241a00;
   /* 与深色段同一套三档语义：浅色主题的「黑色画线」就是真黑（深色主题那边是近白）。 */
@@ -905,7 +908,7 @@ body {
 /* 清单拉取失败时的出口：红字小按钮。自动退避重试仍在后台跑，点它只是立刻重来一次。 */
 .sr-retry {
   padding: 5px 10px;
-  border: 1px solid rgba(240, 67, 90, 0.28);
+  border: 1px solid rgba(246, 70, 93, 0.28);
   border-radius: 8px;
   background: var(--flash-down);
   color: var(--down);

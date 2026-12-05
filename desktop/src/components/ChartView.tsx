@@ -185,6 +185,16 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
    */
   const fastBars = Math.max(200, ...families.MA.catalog.map((period) => period + 30));
   /**
+   * 后台预热的根数：**按均线分析的需要封顶**（2026-12-05 用户「均线分析也参与预热」）——
+   * 分析面板每个周期要 `analysisWindow`（500~1000）根，预热只暖 200 根的话面板每轮
+   * 都命中不了缓存。取两族窗口的最大值：多要的根数对图表无害（尾部对齐、长的给短的用）。
+   */
+  const warmWant = Math.max(
+    fastBars,
+    initialBars,
+    analysisWindow(families.MA.catalog),
+  );
+  /**
    * EMA 到底画不画（族开着、至少一条眼睛睁着）。不画就**不需要**预热 —— 裸 K / 只开 MA 时
    * 不该为了一条看不见的线多打一次补齐请求。
    */
@@ -550,7 +560,11 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
       const target = plan.interval;
       // 统一入口：与面板扫描撞上时搭同一趟车（面板正在飞这个周期就不重复打）。
       // `freshMs: 0` —— 该不该取已经由 `planWarm` 判过，这里只管取。
-      loadKlines({ market, symbol, source, interval: target, want: fastBars, freshMs: 0 })
+      // `want` 按**均线分析**的根数取（2026-12-05 用户：均线分析也参与预热）：
+      // 面板要 analysisWindow 500~1000 根，只暖 200 根的面板永远命中不了缓存
+      // （「面板要 500 根时，图表那 200 根帮不上忙」）—— 根数够了，面板开面板
+      // /自动刷新那几轮就能直接吃缓存。
+      loadKlines({ market, symbol, source, interval: target, want: warmWant, freshMs: 0 })
         .then((bars) => {
           // 取回来是空的（这个周期本来没数据 / 源抽风）也算失败：否则它会一直「最饿」，
           // 每 1.5s 被选中一次 —— 变成打接口的死循环
@@ -576,7 +590,7 @@ export function ChartView({ item, ticker, instrument, spark, theme }: Props) {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [market, symbol, source, interval, intervals, fastBars]);
+  }, [market, symbol, source, interval, intervals, fastBars, warmWant]);
 
   /**
    * 「时间轴快够到已加载的最老一根了」→ 往前补一页（画布逐帧上报，这里同步去重）。

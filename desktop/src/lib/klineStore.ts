@@ -23,7 +23,9 @@ import {
  *
  * 新鲜度的两个口径分开传，别混：
  * - 图表 `freshMs = KLINE_FRESH_MS`（5s）：末几根由 2s 实时链路追平，5s 内不许再等一次往返；
- * - 面板 `freshMs = 0`：它自己按 60s 轮询，「刷新」这个动作必须真的去取，命中缓存等于没刷。
+ * - 面板打开 / 切配置 / 自动刷新 `freshMs = WARM_FRESH_MS`（60s）：预热按分析根数暖着同一批
+ *   周期（`klineWarm` + ChartView 的 `warmWant`），60s 内直接吃缓存；
+ * - 面板手动「刷新」按钮 `freshMs = 0`：点了就真的去取，吃缓存等于「点了没动」。
  */
 
 export interface LoadKlinesOptions {
