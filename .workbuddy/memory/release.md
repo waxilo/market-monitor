@@ -1490,3 +1490,26 @@ CI(main) **47343843602** 绿 1m46s。
   trusted comment 明写 `version:0.1.82` —— **没有 JSON keyid 变体**，验版本认 trusted comment。
 - ⚠️ 晚高峰直连 + ghfast.top 拉 asset 全空，**API octet-stream 头（`gh api …/releases/assets/<id>`）能拉**。
 - 用掉的 tag 追加：`desktop-v0.1.82`。
+
+## desktop 0.1.83（只发桌面，2026-12-05 17:32 CST / 09:32 UTC）
+
+内容：**按住 Tab 在最新 K 旁展示详情悬浮窗**（Tab 优先 / 最新 K 平移出可视区贴缘仍显示 /
+不画竖线）；悬浮窗落位规则抽成纯函数 `placeReadoutPlate`（chartLayout.ts，悬停与 Tab 共用）。
+
+提交链（远端头 = 本地头 `ceefa2b`）：`6e37ac8` feat(desktop)（本地 SHA，远端重建为 `d281b6f`）→
+`65e8c8e` chore(release) 0.1.83（远端 `ceefa2b`）。普通 push 照旧被拦 ⇒ `api-push-0948.py` 两跳；
+本地 fetch + update-ref 对齐；tag `desktop-v0.1.83`（附注）API 建：tag 对象 `c63d30c` → `ceefa2b`。
+
+工作流：Desktop Release **47504810525** 全绿 ~7m35s（win 7m16s / mac 6m53s / 发布 17s）；
+CI(main) **47504760877** 绿。⚠️ skill `tauri-updater-release` 的 `watch-run.mjs` 是给
+ai-assistant 仓库写死的，对 market-monitor 的 run 一律 404 —— 盯 run 直接 `gh api /actions/runs/<id>`。
+
+通道验收（手工断言）：
+- `desktop-latest`：id **398800166** / createdAt **2026-09-28T12:55:50Z** 原地不变；
+  8 产物全 0.1.83 无 0.1.82 残留。
+- `latest.json`：version `0.1.83`、pub_date `2026-12-05T09:40:20.793Z`、双平台 URL 都指 0.1.83。
+- 两平台 `.sig`（latest.json 内联）keyid `226b03192e5df60b` == 基线；trusted comment 明写
+  `version:0.1.83`、file 与产物名自洽。
+- CI vite 指纹 `index-CCw9_MEN.js 346.06` / `index-Dmnwlqra.css 52.86` == 本地 build（包内新前端证据）。
+- 用掉的 tag 追加：`desktop-v0.1.83`。
+- ⚠️ job logs 拉取要 `gh api … --allow-escape-sequences`（不带会拒绝输出、grep 空）。
