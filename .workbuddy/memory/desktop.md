@@ -1571,3 +1571,34 @@ key = kline 口径 + `|oi`，`OI_FRESH_MS = 10s`）。OI 是独立接口、不�
 - `p.grid` 现在只服务**副图分隔线 / 零轴**（区块边界，不是方格纸）；副图刻度
   `gridLines(range,2)` 取首尾两条照旧。
 - Android 未跟改（用户点名桌面端）。
+
+## K 线皮肤级改造（2026-12-05，不换库、只动绘制层与布局）
+- 用户嫌「视觉土/糊 + 布局密度不合理」，路线拍板「先给皮肤级改造」（不迁 klinecharts/lightweight-charts，
+  交互层 2200 行零改动）。
+- **副图高度不再有常量**：`SUB_PANE_H` 删档 → `paneHeight(availH) = clamp(90, round(availH×16%), 150)`
+  （首帧 availH≤0 回退 110）。`ChartHeights` 新增 `paneH` 字段，副图所有 `k × 每块高` 走 `gh.paneH`，
+  **别再 import 已删除的 SUB_PANE_H**。
+- 涨跌色 = 币安现役 **#0ecb81 / #f6465d**，两套主题同色相；改色时 theme.css 里 flash-up/down、
+  ema-on(-hover)、.sr-retry 的 rgba 派生要一起动（这些是散落的硬编码 rgba，不是 var 引用）。
+- 绘制细节：draw 开头 `lineJoin/lineCap='round'`（只影响描边）；刻度字体 11px（原 10）、
+  `READOUT_LINE` 14（原 12）；十字光标 1px/α0.9（原 0.5/0.7）；量柱 α0.55（原 0.8，币安口径量柱淡一档）。
+- 回归脚本：`.workbuddy/tmp/chartSkin-verify.mjs`（chartHeights 纯函数）、`verify-chart-skin.mjs` /
+  `verify-chart-skin-sub.mjs`（无头 Chrome 断言新色上屏 + 不溢出 + 量柱半透明），留着可跑。
+- 遗留可选项（用户没点）：MA/EMA 调色板、空心蜡烛、切换动画。
+
+## 读数牌鼠标跟随（2026-12-05，不再常驻右上角）
+- K 线详情读数牌（开/高/低/收/涨幅 + MA/EMA 行）改为**跟随指针的悬浮窗**：指针离开画布整块消失
+  （旧「常在、离开读最新一根」口径作废）；悬停列读那根 / 未来槽读最新（只认横坐标口径不变）。
+- 位置：指针右上（x±14 / 上~10px），快出右缘翻左、快出顶缘翻下，再 clamp 回绘图区。
+  可见性口径 = `cross && index∈[rs,re]`（与十字光标竖线同口径）。副图读数（各副图左上角）不跟。
+- 回归：`.workbuddy/tmp/verify-readout-follow.mjs`（pointermove 派发 + alpha 200~233 垫子扫描）。
+- **纵线没有 K 线就不出牌**（同日追加）：可见性条件 = `cross && cross.onBar && index∈[rs,re]`
+  —— 未来槽/留白不展示（读「最新一根」与光标位置对不上，用户点名去掉）。
+
+## 均线分析参与预热（2026-12-05）
+- 预热根数升级：ChartView 新增 `warmWant = max(fastBars, initialBars, analysisWindow(MA 目录))`，
+  预热不再只暖 200 根 —— 面板要 500~1000 根，短缓存永远命中不了（klineStore.want 判据）。
+- 面板取数分档（MaAnalysisPanel）：手动「刷新」= freshMs 0（真取，点了没动会被当成坏了）；
+  打开 / 切配置 / 自动刷新 = freshMs WARM_FRESH_MS（60s，吃预热缓存）。开面板从 11.5s → 0.6s。
+- 周期集合无需扩：面板范围 = 周期条 × 目录，与预热天然同源。
+- 回归：`.workbuddy/tmp/verify-ma-warm.mjs`（对比冷/热出表耗时 + 手动刷新完成）。
