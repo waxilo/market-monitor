@@ -1466,3 +1466,27 @@ CI(main) **47343843602** 绿 1m46s。
 - `latest.json`：version `0.1.80`、pub_date `2026-12-04T13:38:45.757Z`、两平台 URL 都指 0.1.80 产物；
 - windows `.sig` keyid `226b03192e5df60b` == 发版前基线（0.1.78/0.1.79 同值）；
 - ⚠️ 直连 `github.com/releases/download` 在晚高峰多次拉空（curl 0 字节）——验证脚本要走加速站前缀。
+
+## desktop 0.1.82（只发桌面，2026-12-05 16:50 CST / 08:50 UTC）
+
+内容：K 线皮肤级改造（TV 绿 #089981 / #f6465d、副图高度自适应 clamp(90,availH×16%,150)、
+读数牌鼠标跟随 + 竖排一行一项 + 无蜡烛不出牌、指标线圆头、刻度 11px、量柱 0.55）
++ 均线分析纳入预热（warmWant=max(fastBars,initialBars,analysisWindow)，面板开/自动刷吃
+60s 缓存 11.5s→0.6s，手动刷新 freshMs=0 真取）。
+
+提交链（远端头 = 本地头 `7851258`，工作区零冲撞）：
+- `fbbf7e0` feat(desktop) 六文件 + `0040323` chore(release) 0.1.82（tauri.conf.json + README 版本表）
+- 普通 push 照旧被拦 ⇒ `api-push-0948.py` 两跳（各 ~22s）：`866e870` / `7851258`；
+  本地 fetch + update-ref 对齐（⚠️ update-ref 前必须先 fetch，远端 SHA 本地没对象会报 nonexistent object）。
+- tag `desktop-v0.1.82`（附注）API 建：tag 对象 `bcbce06` → 指向 `7851258`。
+
+工作流：Desktop Release **47500617636** 全绿 6m5s；CI(main) **47500567513** 绿。
+
+通道验收（手工断言，tmp 里没有 verify-channel.mjs）：
+- `desktop-latest`：id **398800166** / createdAt **2026-09-28T12:55:50Z** 原地不变；
+  8 产物全 0.1.82 无 0.1.81 残留。
+- `latest.json`：version `0.1.82`、pub_date `2026-12-05T08:50:02.378Z`、双平台 URL 都指 0.1.82。
+- 两平台 `.sig` 是 **minisign 裸格式**（注释行 + base64 签名，整文件再套一层 base64）：
+  trusted comment 明写 `version:0.1.82` —— **没有 JSON keyid 变体**，验版本认 trusted comment。
+- ⚠️ 晚高峰直连 + ghfast.top 拉 asset 全空，**API octet-stream 头（`gh api …/releases/assets/<id>`）能拉**。
+- 用掉的 tag 追加：`desktop-v0.1.82`。
