@@ -86,16 +86,19 @@ data class ChartViewport(
      */
     fun clamp(barCount: Int): ChartViewport {
         val visible = effectiveVisible(barCount)
-        // 左界：最多把窗口右端推到「只看得到 1 根」之前 —— 即移出 (barCount-visible) 根历史
-        val minOffset = -max(0f, barCount - visible)
-        // 右界：最新一根被推到屏幕内偏左，右侧最多留 maxRightBlank 根空白。
-        // 但**序列比窗口窄**（整段一屏放得下）时窗口不收窄去撑满数据 —— 序列保持
-        // 原宽停在右端、左边留空；右侧留白以「不把最老一根挤出左边界」为限：
-        // 偏移到 (visible - barCount) 时最老一根恰好贴左边缘，再大就被挤出去了
-        // （默认的 3 根留白在这个上限内，原样保留）。
-        val maxOffset =
-            if (barCount <= visible) (visible - barCount).coerceIn(0f, maxRightBlank(visible))
-            else maxRightBlank(visible)
+        // 下限 = 「视窗与数据仍有交集」（-(barCount-1)，永远至少露一根 K，不会整屏空白）。
+        // 旧口径分两档：长序列钉死 start ≥ 0（左端不许出现数据前空白）、短序列钉死
+        // rightOffset ≥ 0（数据右贴边）—— 都会把缩放锚点焊死：周线缩到最小
+        // （整段一屏放下）后，锚点算出的落点一进钳制就被顶回去，缩放只能围着数据
+        // 被钉住的位置转（2026-12-05 用户报，与桌面 chartMath.ts 同口径）。
+        // 放宽后锚点优先，数据可以在缩放/平移中滑出一屏；历史起点处的空白由
+        // [atOldestEdge]/[needsOlder] 触发补页（无更早数据时留白，与缩小路径同口径）。
+        val minOffset = -(barCount - 1).toFloat()
+        // 右界：最新一根被推到屏幕内偏左，右侧最多留 maxRightBlank 根空白
+        // （数据区至少占 MIN_VISIBLE_SHARE）。旧口径在**序列比窗口窄**时收成
+        // (visible - barCount)，本意是缩小取景保持数据贴右，实为同一根焊死锚点的
+        // 元凶，已删（默认的 3 根留白在这个上限内，原样保留）。
+        val maxOffset = maxRightBlank(visible)
         val offset = rightOffset.coerceIn(minOffset, maxOffset)
         return copy(visibleBars = visible, rightOffset = offset)
     }
@@ -160,8 +163,8 @@ data class ChartViewport(
      *    是**非整数**（双指缩放后必然如此），中间的舍入会让结果落在 0 左侧一丁点，
      *    `floor` 给出 **-1**，`== 0` 于是永远不成立 ⇒ 往更早方向翻页整段失效。
      *    可见根数恰好是整数（默认 60f）时算式精确、恰好命中 0，那只是巧合。
-     * ② 序列比窗口还窄时（`barCount <= visibleBars`，如 1M 只有 13 根）最小偏移被夹成 0，
-     *    左端停在负数（[plotRange] 故意不夹），`== 0` 同样永远不成立。
+     * ② 序列比窗口还窄时（`barCount <= visibleBars`，如 1M 只有 13 根）最小偏移夹到
+     *    -(barCount-1)，左端停在更远的负数（[plotRange] 故意不夹），`== 0` 同样永远不成立。
      *
      * 空序列返回 false：没有序列就没有「更早」可翻。
      */

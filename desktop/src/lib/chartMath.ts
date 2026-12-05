@@ -330,21 +330,16 @@ function maxRightBlank(visible: number): number {
   return Math.max(0, visible * (1 - MIN_VISIBLE_SHARE));
 }
 
-/**
- * 缩放取景的右偏移上限：序列比窗口窄（整段一屏放得下）时收成 `visible - barCount`
- * —— 最老一根不许被挤出左边界，缩小的取景保持「数据靠右、左侧留空」的观感。
- *
- * **只给缩放用**：拖动/绘制走 [clampViewport]，那里的右界恒为 [maxRightBlank]。
- */
-function maxZoomOffset(visible: number, barCount: number): number {
-  return barCount <= visible
-    ? clampNum(visible - barCount, 0, maxRightBlank(visible))
-    : maxRightBlank(visible);
-}
-
 export function clampViewport(v: Viewport, barCount: number): Viewport {
   const visible = clampNum(v.visibleBars, minVisible(barCount), maxVisible());
-  const minOffset = -Math.max(0, barCount - visible);
+  // 下限 = 「视窗与数据仍有交集」（`≥ -(barCount-1)`，永远至少露一根 K，不会整屏空白）。
+  // 旧口径分两档：长序列钉死 `start ≥ 0`（左端不许出现数据前空白），短序列钉死
+  // `rightOffset ≥ 0`（数据右贴边）—— 两档都会把缩放锚点焊死：周线缩到最小
+  // （整段一屏放下）后，锚点算出的落点一进钳制就被顶回去，缩放只能围着数据
+  // 被钉住的位置转（2026-12-05 用户报）。
+  // 放宽后锚点优先，数据可以在缩放/平移中滑出一屏；历史起点处露出的空白由
+  // needsOlder 触发补页（无更早数据时留白，与缩小路径同口径）。
+  const minOffset = -(barCount - 1);
   // 右界**恒为** maxRightBlank（数据区至少占 MIN_VISIBLE_SHARE），与序列长短无关。
   // 旧口径在序列比窗口窄时收紧成 `visible - barCount`，代价是缩到整段刚好铺满那一刻
   // 上限恰好等于 0：画布一点拖不动（2026-11-06 用户报）。整段可见时同样要留出
@@ -407,7 +402,16 @@ export function panViewport(v: Viewport, deltaBars: number, barCount: number): V
   return clampViewport({ visibleBars: v.visibleBars, rightOffset: v.rightOffset - deltaBars }, barCount);
 }
 
-/** 缩放：anchorRatio 处的蜡烛保持不动（0 左端、1 右端）。 */
+/**
+ * 缩放：anchorRatio 处的蜡烛保持不动（0 左端、1 右端）。
+ *
+ * 钳制口径（2026-12-05 重定）：**锚点优先**，唯一硬约束是「视窗与数据仍有交集」
+ * （见 [clampViewport]）。旧口径的两堵墙 —— 长序列 `start ≥ 0`（左端不许出现
+ * 数据前空白）、短序列 `rightOffset ≥ 0` 与 `visible - barCount` 上限（数据右贴边）
+ * —— 都会把锚点落点顶回去：周线缩到最小（整段一屏放下）后，缩放只能围着数据
+ * 被钉住的位置转，鼠标位置完全失效。
+ * 上限恒为 [maxRightBlank]（数据区至少占 MIN_VISIBLE_SHARE）。
+ */
 export function zoomViewport(
   v: Viewport,
   barFactor: number,
@@ -425,7 +429,11 @@ export function zoomViewport(
   const ratio = clampNum(anchorRatio, 0, 1);
   const anchor = start + c.visibleBars * ratio;
   const newStart = anchor - target * ratio;
-  const rightOffset = Math.min(newStart + target - barCount, maxZoomOffset(target, barCount));
+  const rightOffset = clampNum(
+    newStart + target - barCount,
+    -(barCount - 1),
+    maxRightBlank(target),
+  );
   return clampViewport({ visibleBars: target, rightOffset }, barCount);
 }
 

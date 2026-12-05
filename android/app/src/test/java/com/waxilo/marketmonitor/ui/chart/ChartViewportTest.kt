@@ -4,6 +4,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import kotlin.math.abs
 
 /**
  * 视窗的边界判据（PRD FR-2.2「拖到最左端加载更早的历史」）。
@@ -28,26 +29,27 @@ class ChartViewportTest {
     private val bars = 500
 
     @Test
-    fun `双指缩放后贴到最左端时 startIndex 是 -1，写 startIndex == 0 会永远触发不了翻页`() {
+    fun `双指缩放后贴到最左端时 startIndex 是 -57，写 startIndex == 0 会永远触发不了翻页`() {
         // 57.37f 是「捏合过一次」的典型可见根数：只要不是整数，下面的减法就会留残差
         val zoomed = ChartViewport(visibleBars = 57.37f, rightOffset = 0f)
-        // 一路往右拖（看更早），越界的意图由 clamp 夹到最左端
+        // 一路往右拖（看更早），越界的意图由 clamp 夹到下限 -(barCount-1)
+        // （2026-12-05 起唯一硬约束是「至少露一根」，数据可整体滑出一屏）
         val atLeftEdge = zoomed.pan(deltaBars = 10_000f, barCount = bars)
 
-        // 值本身必须钉住：这就是 `== 0` 失效的那一格
-        assertEquals(-1, atLeftEdge.startIndex(bars))
+        // 值本身必须钉住：这就是 `== 0` 失效的那一格（500 - 499 - 57.37 = -56.37 → floor = -57）
+        assertEquals(-57, atLeftEdge.startIndex(bars))
         assertFalse("这正是不该再用的判据", atLeftEdge.startIndex(bars) == 0)
         assertTrue("贴到最左端必须被判成「可以往更早翻」", atLeftEdge.atOldestEdge(bars))
     }
 
     @Test
-    fun `可见根数是整数时 startIndex 恰好是 0——旧判据只是「碰巧」能用`() {
+    fun `可见根数是整数时算式在浮点里精确——旧判据只是「碰巧」能用`() {
         val plain = ChartViewport(visibleBars = 60f, rightOffset = 0f)
         val atLeftEdge = plain.pan(deltaBars = 10_000f, barCount = bars)
 
-        // 默认可见根数（60f）是整数值，整条算式在浮点里是精确的，于是恰好 0 ——
-        // 旧写法在「没捏合过」的图上能用，纯属巧合，换个可见根数就断
-        assertEquals(0, atLeftEdge.startIndex(bars))
+        // 整条算式在浮点里精确：500 - 499 - 60 = -59，floor 不留残差 ——
+        // 旧写法 `== 0` 在任何可见根数下都断，非整数只是让失效更隐蔽
+        assertEquals(-59, atLeftEdge.startIndex(bars))
         assertTrue(atLeftEdge.atOldestEdge(bars))
     }
 
@@ -77,10 +79,12 @@ class ChartViewportTest {
 
     @Test
     fun `一直缩小把窗口撑得比数据还宽时必须判「要补页」`() {
-        // 这才是用户报的场景：手指只捏合、没拖动。初始 60 根，一次放大因子拉到 600 根，
-        // 500 根数据被夹在右端、左边空一大片 —— 旧写法只在 onPan 里判，这里没人问。
+        // 这才是用户报的场景：手指只捏合、没拖动。初始 60 根，一次放大因子拉到 600 根。
+        // 焦点贴右端（anchorRatio = 1f，与捏合默认一致）：锚点在最新一根附近，
+        // 左端一路越过序列起点 —— 旧写法只在 onPan 里判，这里没人问。
+        // （锚点在窗口中部时左端不会越过起点：锚点优先，补页等往左拖再触发。）
         val start = ChartViewport(visibleBars = 60f, rightOffset = 3f)
-        val zoomed = start.zoom(barFactor = 10f, anchorRatio = 0.5f, barCount = bars)
+        val zoomed = start.zoom(barFactor = 10f, anchorRatio = 1f, barCount = bars)
 
         assertEquals(600f, zoomed.visibleBars)
         assertTrue("左端已经越过序列起点", zoomed.startIndex(bars) <= 0)
@@ -265,5 +269,88 @@ class ChartViewportTest {
         val n = 100
         val vp = ChartViewport(visibleBars = 60f, rightOffset = 3f)
         assertEquals(n - 1, vp.indexAt(1f, n))
+    }
+
+    // ── 缩放锚点：普通缩放必须以手势焦点为不动点（2026-12-05，桌面 chartMath 同口径）──
+    //
+    // 用户报障：周线缩到最小（整段一屏放下）后「只能在中间缩放」——旧钳制把
+    // rightOffset 钉死在 [0, visible-barCount]（短序列）/ start ≥ 0（长序列），
+    // 锚点落点全被顶回。新口径唯一硬约束 = 「视窗与数据仍有交集（至少露一根）」。
+
+    /** 绘制端 xOf 的严格反式：i = plotStart + r·visibleBars - 0.5。 */
+    private fun idxAt(vp: ChartViewport, r: Float, n: Int): Float =
+        vp.plotStart(n) + r * vp.clamp(n).visibleBars - 0.5f
+
+    /** 连捏模拟：返回焦点下数据下标相对起点的最大漂移（根）；过程断言「至少露一根」。 */
+    private fun zoomDrift(n: Int, r: Float, factor: Float, steps: Int, init: ChartViewport): Float {
+        var vp = init
+        val a0 = idxAt(vp, r, n)
+        var maxD = 0f
+        repeat(steps) {
+            vp = vp.zoom(factor, r, n)
+            val start = vp.plotStart(n)
+            val overlap = minOf(start + vp.clamp(n).visibleBars, n.toFloat()) - maxOf(start, 0f)
+            assertTrue("视窗与数据失去交集: $vp", overlap >= 0.5f)
+            maxD = maxOf(maxD, abs(idxAt(vp, r, n) - a0))
+        }
+        return maxD
+    }
+
+    @Test
+    fun `周线缩到最小后捏合_锚点不漂移_400根`() {
+        listOf(0.2f, 0.5f, 0.8f).forEach { r ->
+            val d = zoomDrift(400, r, 0.85f, 12, ChartViewport(600f, 100f))
+            assertTrue("r=$r 漂移 $d 根", d < 1e-3f)
+        }
+    }
+
+    @Test
+    fun `周线缩到最小后张开_锚点不漂移_400根`() {
+        listOf(0.2f, 0.5f, 0.8f).forEach { r ->
+            val d = zoomDrift(400, r, 1.18f, 8, ChartViewport(600f, 100f))
+            assertTrue("r=$r 漂移 $d 根", d < 1e-3f)
+        }
+    }
+
+    @Test
+    fun `短序列13根_焦点落在K线上_锚点不漂移`() {
+        listOf(0.8f, 0.95f).forEach { r ->
+            val d = zoomDrift(13, r, 0.85f, 12, ChartViewport(60f, 3f))
+            assertTrue("r=$r 漂移 $d 根", d < 1e-3f)
+        }
+    }
+
+    @Test
+    fun `短序列13根_焦点落在左侧空白_深度捏合仍至少露一根`() {
+        // 锚点在数据之外：锚点优先，数据滑向右缘直至保险丝（至少露一根）兜底
+        listOf(0.05f, 0.3f).forEach { r ->
+            zoomDrift(13, r, 0.85f, 12, ChartViewport(60f, 3f))
+        }
+    }
+
+    @Test
+    fun `长序列缩放锚点回归_500根`() {
+        listOf(0.05f, 0.3f, 0.5f, 0.8f, 0.95f).forEach { r ->
+            val zin = zoomDrift(500, r, 0.85f, 8, ChartViewport(60f, 3f))
+            val zout = zoomDrift(500, r, 1.18f, 8, ChartViewport(60f, 3f))
+            assertTrue("放大 r=$r 漂移 $zin", zin < 1e-3f)
+            assertTrue("缩小 r=$r 漂移 $zout", zout < 1e-3f)
+        }
+    }
+
+    @Test
+    fun `钳制边界_短序列允许右溢_保险丝至少露一根`() {
+        assertEquals(-5f, ChartViewport(60f, -5f).clamp(13).rightOffset, 1e-4f)
+        assertEquals(-12f, ChartViewport(60f, -13f).clamp(13).rightOffset, 1e-4f)
+        assertEquals(45f, ChartViewport(60f, 46f).clamp(13).rightOffset, 1e-4f)
+        assertEquals(-441f, ChartViewport(60f, -441f).clamp(500).rightOffset, 1e-4f)
+        assertEquals(-499f, ChartViewport(60f, -500f).clamp(500).rightOffset, 1e-4f)
+    }
+
+    @Test
+    fun `平移可越过右缘_最少露一根_左拖口径不变`() {
+        assertEquals(-12f, ChartViewport(60f, 3f).pan(100f, 13).rightOffset, 1e-4f)
+        assertEquals(45f, ChartViewport(60f, 3f).pan(-100f, 13).rightOffset, 1e-4f)
+        assertEquals(-97f, ChartViewport(60f, 3f).pan(100f, 500).rightOffset, 1e-4f)
     }
 }

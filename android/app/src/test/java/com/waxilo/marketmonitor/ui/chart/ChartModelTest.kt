@@ -138,14 +138,16 @@ class ChartModelTest {
     }
 
     @Test
-    fun `短序列的右侧留白上限是不把最老一根挤出左边界`() {
-        // 上限 = min(visible - barCount, maxRightBlank(visible)) = min(40, 45) = 40
+    fun `短序列的右侧留白上限与长序列同口径_是maxRightBlank`() {
+        // 2026-12-05 起上限恒为 maxRightBlank(visible)：旧的短序列特例
+        // min(visible - barCount, maxRightBlank) = min(40, 45) = 40 是焊死缩放锚点的
+        // 元凶之一（2026-12-05 用户报），已删。左拖到底数据左移、右侧留白 45 根，
+        // 最老 5 根被挤出左边界 —— 数据不许消失的下限由「至少露一根」兜底。
         val moved = ChartViewport(60f, 0f).pan(-1_000f, barCount = 20)
-        assertEquals(40f, moved.rightOffset, 1e-6f)
-        // 拖到上限时最老一根恰好贴左边缘（再多留白就把它挤出去了）
-        assertEquals(0f, moved.plotStart(20), 1e-6f)
-        assertEquals(0..19, moved.window(20))
-        // 窗口拉得很宽时上限取 maxRightBlank（数据区至少占 MIN_VISIBLE_SHARE），
+        assertEquals(45f, moved.rightOffset, 1e-6f)
+        assertEquals(5f, moved.plotStart(20), 1e-6f)
+        assertEquals(5..19, moved.window(20))
+        // 窗口拉得很宽时上限同样取 maxRightBlank（数据区至少占 MIN_VISIBLE_SHARE），
         // 而不是 600-20=580
         val wide = ChartViewport(600f, 0f).pan(-1_000f, barCount = 20)
         assertEquals(600f * (1f - ChartViewport.MIN_VISIBLE_SHARE), wide.rightOffset, 1e-6f)
@@ -173,11 +175,16 @@ class ChartModelTest {
     }
 
     @Test
-    fun `往更早方向拖到底时停在序列起点`() {
+    fun `往更早方向拖到底时停在「至少露一根」`() {
         val moved = ChartViewport(50f, 0f).pan(1_000f, barCount = 100)
-        // 最多移出 (barCount - visible) 根历史，恰好看得到第 0 根
-        assertEquals(-50f, moved.rightOffset, 1e-6f)
-        assertEquals(0, moved.startIndex(100))
+        // 2026-12-05 起唯一硬约束 = 视窗与数据仍有交集：右偏移下限 -(barCount-1)，
+        // 数据前的空白可以拖出来（补页交给 atOldestEdge/needsOlder，无更早数据时留白）
+        assertEquals(-99f, moved.rightOffset, 1e-6f)
+        assertEquals(-49, moved.startIndex(100))
+        // 但不会拖成整屏空白 —— 真实数据窗口至少含第 0 根
+        assertEquals(0, moved.window(100).first)
+        assertTrue(moved.atOldestEdge(100))
+        assertTrue(moved.needsOlder(100))
     }
 
     @Test
