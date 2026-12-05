@@ -20,7 +20,6 @@ import {
 import { readDirectConnection, setDirectConnection } from '../lib/netPrefs';
 import { UpdateSection } from './UpdateSection';
 import { WebhookSection } from './WebhookSection';
-import { MiniListSection } from './MiniListSection';
 import { WindowChrome } from './WindowChrome';
 import { BackIcon } from './icons';
 import { useWindowDrag } from '../lib/windowDrag';
@@ -28,13 +27,12 @@ import type { UpdateController } from '../hooks/useUpdate';
 
 type Theme = 'dark' | 'light';
 
-type SectionId = 'appearance' | 'network' | 'mini' | 'shortcuts' | 'webhook' | 'update';
+type SectionId = 'appearance' | 'network' | 'shortcuts' | 'webhook' | 'update';
 
 /** 左栏分类：点哪一类，右栏显示哪一类的内容（互斥，不分段混排）。 */
 const SECTIONS: { id: SectionId; label: string }[] = [
   { id: 'appearance', label: '外观' },
   { id: 'network', label: '网络' },
-  { id: 'mini', label: '悬浮窗' },
   { id: 'shortcuts', label: '快捷键' },
   { id: 'webhook', label: '告警通知' },
   { id: 'update', label: '更新' },
@@ -48,7 +46,7 @@ interface Props {
 }
 
 /**
- * 设置：外观、网络、悬浮窗、快捷键、告警通知、更新。
+ * 设置：外观、网络、快捷键、告警通知、更新。
  *
  * 2026-10-29 起是**整页视图**而不是弹窗：铺满整个窗口，自己的顶栏（返回 / 拖窗口 /
  * 窗口控件）+ 左侧分类 + 右侧内容。行情在底下保持挂载，返回时不用重拉。
@@ -58,8 +56,8 @@ interface Props {
  * （它同时是更新的报信口：圆点表示正在下 / 下好了，见 App 的 `.up-badge`）。
  * 更新包已下好时直接落在「更新」——顶栏那枚圆点写着「点这里进去安装」。
  *
- * 悬浮窗列表（0.1.16 起）也在这里配：它是一份**独立于自选**的列表，
- * 搜索添加、拖动排序，见 `MiniListSection`；顶栏只留「切到悬浮窗」那枚图标。
+ * 悬浮窗不再有独立配置（2026-12-05）：显示哪些 = 主窗标签页里锁定的那些（一个没锁
+ * 就显示当前查看的那张），见 `useTabs.readMiniRows`；顶栏只留「切到悬浮窗」那枚图标。
  *
  * 快捷键的录制规则：点「修改」先把系统级那条摘掉，然后**捕获阶段**的 keydown 把后续
  * 一切按键吃掉 —— 不摘的话这一下按键被系统吃掉、网页根本收不到（见 lib/globalKey）。
@@ -240,13 +238,6 @@ export function SettingsPanel({ theme, onTheme, update, onClose }: Props) {
                   </button>
                 </div>
               </div>
-            </div>
-          )}
-
-          {section === 'mini' && (
-            <div className="set-block">
-              <div className="up-label">悬浮窗</div>
-              <MiniListSection />
             </div>
           )}
 

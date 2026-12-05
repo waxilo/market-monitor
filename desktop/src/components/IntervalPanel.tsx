@@ -68,7 +68,7 @@ function RowInner({
 export function IntervalPanel({ list, nativeMinutes, sourceLabel, onChange, onReset, onClose }: Props) {
   const [num, setNum] = useState('');
   const [unit, setUnit] = useState(INTERVAL_UNITS[0]!.suffix);
-  /** 整行拖动排序 + 挤动动效的机制都在这个 hook 里（与侧栏自选、悬浮窗配置共用）。 */
+  /** 整行拖动排序 + 挤动动效的机制都在这个 hook 里（与侧栏自选共用）。 */
   const { dragId, ghost, ghostRef, rowProps, nudge } = useDragSort({ list, onChange });
 
   useEffect(() => {

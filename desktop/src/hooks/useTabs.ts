@@ -106,6 +106,12 @@ export function useTabs() {
     setActiveKeyState(key);
   }, []);
 
+  /** 拖拽排序（2026-12-05）：顺序整表交回，落盘由上面的 effect 负责。 */
+  const reorder = useCallback((next: WatchItem[]) => {
+    tabsRef.current = next;
+    setTabs(next);
+  }, []);
+
   const close = useCallback((key: string) => {
     if (lockedRef.current.includes(key)) return;
     const prev = tabsRef.current;
@@ -156,5 +162,31 @@ export function useTabs() {
   );
   const locked = useMemo(() => new Set(lockedList), [lockedList]);
 
-  return { tabs, active, activeKey, locked, open, close, closeAll, toggleLock, setActive };
+  return { tabs, active, activeKey, locked, open, close, closeAll, toggleLock, setActive, reorder };
+}
+
+/**
+ * 悬浮窗要显示的行（2026-12-05 起不再有独立配置，`mm.miniWatchlist` 整档退役）：
+ *
+ * **主窗标签页里锁定的那些**（按标签页顺序）＝ 悬浮窗全部内容；一个都没锁就回落到
+ * **当前查看的那一张**（activeKey 失效时退回第一张，与主窗 `initialActive` 同口径；
+ * 连标签页都没有才是真正的空）。
+ *
+ * MiniApp 是第二份 React 实例，不能复用 useTabs 的 state —— 直接读盘。主窗这边
+ * 锁 / 开关 / 切换标签页都会经上面三个 effect 落盘，悬浮窗的 4s 轮询最迟 4s 跟上。
+ */
+export function readMiniRows(): WatchItem[] {
+  const tabs = readTabs();
+  if (tabs.length === 0) return [];
+  const lockedSet = new Set(readLocks(tabs));
+  const rows = tabs.filter((t) => lockedSet.has(watchKey(t)));
+  if (rows.length > 0) return rows;
+  let saved: string | null = null;
+  try {
+    saved = localStorage.getItem(ACTIVE_KEY);
+  } catch {
+    /* 拿不到 storage 就回落第一张 */
+  }
+  const active = tabs.find((t) => watchKey(t) === saved) ?? tabs[0];
+  return [active];
 }

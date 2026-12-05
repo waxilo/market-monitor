@@ -8,7 +8,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from 'react';
 import type { Instrument } from './lib/api';
-import { readMiniWatchlist, watchKey, type WatchItem } from './hooks/useWatchlist';
+import { watchKey, type WatchItem } from './hooks/useWatchlist';
+import { readMiniRows } from './hooks/useTabs';
 import { useTickers } from './hooks/useTickers';
 import { useInstruments } from './hooks/useMarketData';
 import { changeClass, displaySymbol, formatChange, formatPrice, formatSpan } from './lib/format';
@@ -50,10 +51,11 @@ const POLL_MS = 3000;
  */
 export function MiniApp() {
   /**
-   * 显示哪几条由主窗「设置 → 悬浮窗」那份**独立列表**决定（搜索添加、可单独排序，
-   * 0.1.16 起不再挂在主窗名单下面）；也不跟主窗看哪个标签页联动 —— 合约和现货同屏混着看。
+   * 显示哪几条**不再有独立配置**（2026-12-05 起旧的 mm.miniWatchlist 退役）：
+   * ＝ 主窗标签页里锁定的那些；一个都没锁就回落到当前查看的那一张。
+   * 数据源见 `useTabs.readMiniRows`。
    */
-  const [rows, setRows] = useState<WatchItem[]>(readMiniWatchlist);
+  const [rows, setRows] = useState<WatchItem[]>(readMiniRows);
   /**
    * 整块面板都能拖（`blankOnly: false`）—— 行本身也是入口，别让「点在行上」就搬不动窗口。
    * 「点行选中」与「搬窗口」的分界**不是时长而是位移**（超过 4px 才算搬）：
@@ -87,7 +89,7 @@ export function MiniApp() {
   useEffect(() => {
     document.documentElement.dataset.window = 'mini';
     const timer = setInterval(() => {
-      setRows(readMiniWatchlist());
+      setRows(readMiniRows());
       // 主窗里可能刚换了数据源（现货或合约）：跟进后 useSourceKey 变化会带动取数重来
       syncFuturesSource();
       syncSpotSource();
@@ -97,11 +99,11 @@ export function MiniApp() {
 
   /**
    * 窗口一被唤起来就立刻重读一次列表。
-   * 两窗是互斥的：在设置里勾完再切到悬浮窗，那 4 秒的轮询空窗会让人先看到一屏旧内容，
+   * 两窗是互斥的：在主窗锁完标签再切到悬浮窗，那 4 秒的轮询空窗会让人先看到一屏旧内容，
    * 看起来就像「没保存」。focus / visibilitychange 哪个到都算（Webview2 两个都会发）。
    */
   useEffect(() => {
-    const sync = () => setRows(readMiniWatchlist());
+    const sync = () => setRows(readMiniRows());
     window.addEventListener('focus', sync);
     document.addEventListener('visibilitychange', sync);
     return () => {
@@ -176,7 +178,7 @@ export function MiniApp() {
           );
         })}
         {/* 空列表那一行也是「点面板换主窗」的入口（Rust 侧高度算法也留了这一行） */}
-        {rows.length === 0 && <div className="mini-empty">悬浮窗列表为空 · 去主窗设置里搜索添加</div>}
+        {rows.length === 0 && <div className="mini-empty">主窗还没有打开任何标的</div>}
       </div>
 
       {/* 断联遮罩：**盖满整块面板**（`.mini` 的 `overflow: hidden` 顺手把四角裁成面板圆角）。

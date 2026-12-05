@@ -978,13 +978,6 @@ topmost 组最前盖住悬浮窗，而**窗口消息/Focus 事件一概收不到
 - ⚠️ 前端 `check()` 后必须**回读** `get_update_download_state`，不能自己重置换算（否则界面退回「下载更新」按钮、点了只回
   no-op，永远卡在「没下过」）。「稍后」记 `mm.updateReadyDismissed` **按版本**比（记布尔＝永久锁在旧版）。提示条只在主窗；
   安装包留**内存**，没装就退出要重下。`.up-badge[data-state]`：running 空心环 / ready 实心点。
-- **低速换源守卫（2026-12-04，未发版）**：`MIN_SPEED_BPS=48KB/s` + 8s 预热，时钟从首字节起算；
-  `pace()` 纯函数判 `TooSlow` ⇒ `download_once` 报 ERR 让候选链换下一位。动机：实测晚高峰直连
-  ~28KB/s、ghfast.top ~40KB/s、两家公益站连不上 —— 老规则「出错才换源」管不住**慢而不死**的流。
-- **凌晨 5 点自动安装（2026-12-04，未发版，默认关）**：设置→更新里的滑块开关（`mm.updateAutoInstall`）；
-  30s tick，05:00–05:59 窗口触发 check→下载→installUpdate（起安装器+优雅退出，/R 拉回）。
-  当天成功记 `mm.updateAutoInstallFired`（本地日期）；失败限流 ≥15min、一天 3 次；已是最新也记 fired。
-  ⚠️ 前端 `check()` 已改为返回 `{ok, info}`（`CheckOutcome`），静默失败不再与「已是最新」混淆。
 
 ## 本地校验
 `npm run build` = `tsc --noEmit && vite build`；Rust 单测 `cargo test --offline`（**11 条**）。

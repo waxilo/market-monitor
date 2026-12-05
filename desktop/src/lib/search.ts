@@ -4,14 +4,14 @@
  * 上面——用户翻半天找不到比特币。所以先按**匹配位置**分层，再按计价币、成交额。
  */
 
-import type { Instrument, MarketType } from './api';
+import type { Instrument } from './api';
 import { displaySymbol } from './format';
 
 /** 空关键词（刚进搜索）时所有标的同分：不过滤，排序交给计价币。 */
 export const EMPTY_QUERY_RANK = 4;
 
 /**
- * 搜索框只收英文：顶栏全市场搜索与设置 → 悬浮窗的搜索框都是「敲交易对名」用的
+ * 搜索框只收英文：顶栏全市场搜索是「敲交易对名」用的
  * （`BTC_USDT`、`1000PEPE_USDT`），中文、全角、表情既匹配不到任何标的，也不该留在框里。
  * 保留的字符集就是交易对名自己的字母表：英文字母 + 数字 + 下划线。
  *
@@ -79,15 +79,9 @@ export function quotePriority(quoteAsset: string): number {
 /** 搜索结果上限，与 App SearchViewModel.MAX_RESULTS 一致。 */
 export const MAX_RESULTS = 80;
 
-/** 混搜的一条命中：标的 + 它是哪个市场的（主窗要按它开标签页，悬浮窗要连同市场一起带）。 */
-export interface MarketHit {
-  market: MarketType;
-  inst: Instrument;
-}
-
 /**
  * 同一市场内的排序键：匹配分层（见 `rankSymbol`）→ 计价币主流度 → 交易对名字母序。
- * 主窗下拉的两栏与悬浮窗的混搜共用这一把尺子，两边不会排出两种偏好。
+ * 主窗下拉的两栏共用这一把尺子，不会排出两种偏好。
  */
 function compareRelevance(
   a: { inst: Instrument; rank: number },
@@ -120,34 +114,3 @@ export function rankMarket(
     .map((r) => r.inst);
 }
 
-/**
- * 把多个市场的清单**混在一起搜**（设置 → 悬浮窗的搜索框：那份列表本来就现货/合约混排）。
- *
- * 排序链与 `rankMarket` 同一套，末尾再补一级「市场顺序」（`lists` 的给定顺序）：
- * 同名标的（`BTC_USDT`）两边各有一条，字母序打平后由它兜底 —— 排序结果必须**确定**，
- * 不然同名两条会在两次输入之间互换位置。
- */
-export function rankAcrossMarkets(
-  lists: readonly { market: MarketType; instruments: readonly Instrument[] }[],
-  keyword: string,
-  limit: number = MAX_RESULTS,
-): MarketHit[] {
-  if (!keyword) return [];
-  const marketOrder = new Map(lists.map((l, i) => [l.market, i]));
-  return lists
-    .flatMap((l) =>
-      l.instruments.map((inst) => ({
-        market: l.market,
-        inst,
-        rank: rankSymbol(inst.symbol, inst.baseAsset, keyword),
-      })),
-    )
-    .filter((r): r is { market: MarketType; inst: Instrument; rank: number } => r.rank != null)
-    .sort(
-      (a, b) =>
-        compareRelevance(a, b) ||
-        (marketOrder.get(a.market) ?? 0) - (marketOrder.get(b.market) ?? 0),
-    )
-    .slice(0, limit)
-    .map(({ market, inst }) => ({ market, inst }));
-}

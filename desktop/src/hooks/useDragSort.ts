@@ -45,7 +45,7 @@ export interface DragSortRowProps {
  * 「整行拖动排序」的公用机制：阈值判定、跟着指针飞的幽灵、其它行的 FLIP 挤动动效。
  *
  * 从 `IntervalPanel` 抽出来的（那套手感是调过的，判据都写在这里的注释里），
- * 现在三处共用它：K 线周期条、悬浮窗配置弹窗、侧栏自选列表。
+ * 现在两处共用它：K 线周期条、侧栏自选列表。
  *
  * 用法：`list` 是唯一 id 的**顺序**数组，改动一律通过 `onChange` 交回调用方
  * （谁存这份顺序谁负责持久化）。渲染侧要做的三件事：
@@ -54,7 +54,7 @@ export interface DragSortRowProps {
  * 3. `ghost` 非空时把它 portal 到 body、用 `ghostRef` 挂那个浮起来的路基行
  *    （见 `styles/theme.css` 的 `.drag-ghost`）。
  *
- * 一行只摆一格的列表（配置弹窗、悬浮窗名单）要把 `flow` 传 `'column'`。
+ * 一行只摆一格的列表（侧栏自选）要把 `flow` 传 `'column'`。
  */
 export function useDragSort(opts: {
   list: readonly string[];
@@ -62,7 +62,7 @@ export function useDragSort(opts: {
   /**
    * 列表的排布方式，决定「落在谁前面」怎么判：
    * - `grid`（默认）：一行摆好几格（周期条是两列），要先认「同一视觉行」再比横坐标。
-   * - `column`：一行一条（悬浮窗配置、侧栏自选）。这时**横坐标完全没用** ——
+   * - `column`：一行一条（侧栏自选）。这时**横坐标完全没用** ——
    *   每格都和容器一样宽，指针几乎总在它水平中心的左边，按 `grid` 那套判的话
    *   「停在最后一格的下半」永远会被判成落在它前面，最后一格就成了落不进去的死角。
    */

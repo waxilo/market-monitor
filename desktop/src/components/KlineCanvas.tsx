@@ -136,25 +136,23 @@ const TREND_HANDLE_R = 4.5;
 const PRICE_BODY_GRAB_PX = 8;
 
 /**
- * 「行情线」的粗细（CSS px）：最新价那条虚线、以及用户画的所有线（水平线 / 两点直线 / 预览）。
+ * 「细线」的粗细（CSS px）—— **唯一**的线宽变量（2026-12-05 用户「指标线、当前价格线、
+ * 划线都取同一个变量」）：主图 MA/EMA 叠加线、副图指标线、最新价虚线、用户画的所有线
+ * （水平线 / 两点直线 / 预览）全部吃这一个数。图上不再有第二种粗细的曲线（蜡烛与网格除外）。
  *
- * 集中在这里是因为它们必须**同粗**（对价时靠这一层参照），而调粗细是视觉反馈的常规动作：
- * 2 → 1.5（2026-11-21 用户「太粗」）。⚠️ 画布按 `devicePixelRatio` 缩放，2 CSS px 在 150%
- * 屏上是 3 个物理像素 —— 别按「屏幕像素」直觉去估这里的数。
- * 划线（1.5）现在与均线同粗；再细到 1 就会重演 2026-11-15 那次「压在 K 线上看丢」。
+ * 历史：均线 1.5 / 副图 1.2 / 行情线 2 → 1.5（2026-11-21 用户「太粗」）→ 1（2026-12-05
+ * 用户「再细一点」，细到 1 有 2026-11-15「压在 K 线上看丢」的前科，当天又回调）→
+ * **1.25 全线统一**。⚠️ 画布按 `devicePixelRatio` 缩放，2 CSS px 在 150% 屏上是 3 个物理
+ * 像素 —— 别按「屏幕像素」直觉去估这里的数。1.5 是验证过的老折中，1 偏激进，1.25 是落点。
  */
-const W_LAST_PRICE = 1.5;
-const W_DRAW_LINE = 1.5;
+const W_LINE = 1.25;
 
 /**
- * 选中一条线时那道**对称外发光**（alpha / 粗细，CSS px）：铺在线下面，不改线本身。
- *
- * 2026-11-26 起选中的**主信号是线色转黄**，这道光退成辅信号 —— 几条平行线挨得近时，
- * 「正在动的是哪一条」靠一圈光比靠颜色更快看见。仍不加粗：加粗会让读数看着偏半个像素
- * （2026-11-15 踩过）。App 侧同一套（`LINE_SELECTED_HALO_ALPHA = 0.22`、宽 9）。
+ * 线备注牌之外无附加效果（2026-12-05）：选中信号只剩**线色转黄**一档。
+ * 曾有一道选中外发光（`SEL_HALO_ALPHA 0.22` / 宽 5，2026-11-26 引入，
+ * 只画在水平线上），用户「感觉会发光一样」→ 整层移除。加粗依旧不许：
+ * 会让读数看着偏半个像素（2026-11-15 踩过）。
  */
-const SEL_HALO_ALPHA = 0.22;
-const SEL_HALO_WIDTH = 5;
 
 /** 最新价虚线的疏密：跟着线宽一起收（2px 时代是 [5, 4]），细了之后长段看着更空。 */
 const LAST_PRICE_DASH = [4, 3];
@@ -607,6 +605,25 @@ export function KlineCanvas({
    */
   const recenterPendingRef = useRef(false);
   /**
+   * 滚轮缩放的**平滑动画**状态（2026-12-05 用户「放大放小一顿一顿」）。
+   *
+   * 根因：滚轮的 delta 是一格一格的（普通鼠标一格 = 100~120），此前把每格
+   * `exp(delta*k)` 直接应用，等于每格瞬跳 ~16% —— 几何口径早就是浮点连续的，
+   * 卡顿全出在这一步。现在把每格的目标倍率**累进 pending**，由 rAF 逐帧按
+   * 固定比例消耗（指数趋近）：一格的行程摊到 2~3 帧连续播完，连滚就是流水般的缩放。
+   * 锚点随最后一次滚轮事件更新（连滚时锚一直跟着鼠标走）。
+   */
+  const zoomAnimRef = useRef<{
+    /** 尚未应用的累计倍率（1 = 没有行程）；与 zoomViewport/zoomPriceView 的 factor 同语义。 */
+    pending: number;
+    /** 横向缩放的锚点（0..1，鼠标在绘图区的横向比例）。 */
+    anchor: number;
+    /** 本轮滚轮缩放的轴向：Shift = 纵轴（价格量程），否则横轴（时间窗）。 */
+    axis: 'bars' | 'price';
+    /** 进行中的动画帧 id（0 = 空闲）。 */
+    raf: number;
+  }>({ pending: 1, anchor: 0.5, axis: 'bars', raf: 0 });
+  /**
    * 十字光标。`index` 是**吸附到槽位**的下标，可能越出序列末根（右侧留白 = 未来的槽，
    * 见 `chartMath.barIndexAt`）；`onBar` = 压在有数据的槽上，`future` = 压在最新一根右边的
    * 未来槽上。两者都画竖线，但**只有 `onBar` 读真实 OHLC**：未来槽没有开高低收，
@@ -765,7 +782,7 @@ export function KlineCanvas({
     const mainR = priceRange(rangeBase, priceRef.current);
     const subRs = s.subPanes.map((pane) => subRange(pane, ws, we));
     /**
-     * 可见窗口里的最高 / 最低那一根（币安式极值标注，画法见主图那段与价格标那段）。
+     * 可见窗口里的最高 / 最低那一根（币安式极值标注，画法见主图那段）。
      * 标的是「画布上这几根 K 线的高低」：平移或缩放换了一批 K 线，标就跟着换成新窗口的极值。
      * 同价取**较新**的一根，标与线更靠近右侧正在走的部分。
      */
@@ -852,7 +869,7 @@ export function KlineCanvas({
       );
     }
 
-    ctx.lineWidth = 1.5;
+    ctx.lineWidth = W_LINE;
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     for (const line of s.overlayLines) {
@@ -886,9 +903,8 @@ export function KlineCanvas({
      *  加粗会把对价的那一圈带偏（2026-11-15）。 */
     const selTrend = sel?.kind === 'trend' ? sel.index : -1;
     const selPrice = sel?.kind === 'price' ? sel.index : -1;
-    // 水平线另加一道**对称外发光**（2026-11-26 去掉了两端把手）：线上任意位置都能按住拖，
-    // 再画两枚「只能抓这儿」的圆点等于把可拖范围讲反了；多条平行线时这道光让
-    // 「正在动哪一条」更明确。发光不改线的位置与粗细（对齐读价不受影响），与 App 同一口径。
+    // 水平线：线上任意位置都能按住拖（2026-11-26 起无端点把手）。选中信号只有线色转黄 ——
+    // 曾配一道对称外发光，2026-12-05 用户「感觉会发光一样」整层移除（见上面常量处的注释）。
     if (pl.length > 0) {
       pl.forEach((line, index) => {
         const y = yOf(toFraction(mainR, line.price), mainTop, mh);
@@ -896,18 +912,10 @@ export function KlineCanvas({
         // 三档（2026-11-26）：选中 = 黄（正在操作这一条，压过告警色）、挂告警 = 红、普通 = 中性。
         const picked = index === selPrice;
         const color = picked ? p.line : line.alert ? p.down : p.plain;
-        // 线型：发光与线身用**同一套 dash**，否则虚线下面垫着一条实心的光，看着还是实线。
-        // `!== false` 而不是 `=== true`：缺省即虚线，只有用户手动改回实线才落 false。
+        // 线型跟 `dashed` 走。`!== false` 而不是 `=== true`：缺省即虚线，只有用户手动改回实线才落 false。
         ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
-        if (picked) {
-          ctx.globalAlpha = SEL_HALO_ALPHA;
-          ctx.strokeStyle = color;
-          ctx.lineWidth = SEL_HALO_WIDTH;
-          hline(ctx, 0, plotW, y);
-          ctx.globalAlpha = 1;
-        }
         ctx.strokeStyle = color;
-        ctx.lineWidth = W_DRAW_LINE;
+        ctx.lineWidth = W_LINE;
         hline(ctx, 0, plotW, y);
         ctx.setLineDash([]);
         // 备注牌串在线的左端（图上一眼从左边读起），牌面与右轴那枚价签同一套：
@@ -929,7 +937,7 @@ export function KlineCanvas({
     // 横线读作「一个价位」、斜线读作「一条斜率」，颜色与线型都不必再分工。
     // 端点把手**只画在选中的那条上**：把手是「这条线现在能拖」的信号。
     ctx.strokeStyle = p.line;
-    ctx.lineWidth = W_DRAW_LINE;
+    ctx.lineWidth = W_LINE;
     tl.forEach((line, index) => {
       const a = anchorPx(line.a, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
       const b = anchorPx(line.b, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
@@ -938,7 +946,7 @@ export function KlineCanvas({
       const picked = index === selTrend;
       const color = picked ? p.line : p.plain;
       ctx.strokeStyle = color;
-      ctx.lineWidth = W_DRAW_LINE;
+      ctx.lineWidth = W_LINE;
       ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
       infiniteLine(a.x, a.y, b.x, b.y);
       ctx.setLineDash([]);
@@ -959,7 +967,7 @@ export function KlineCanvas({
       });
     });
     // 待定的两点直线预览也吃这个宽度（下面的 infiniteLine 用的是当前 ctx.lineWidth）
-    ctx.lineWidth = W_DRAW_LINE;
+    ctx.lineWidth = W_LINE;
     const selectedTrend = selTrend >= 0 ? tl[selTrend] : undefined;
     if (!lock && selectedTrend) {
       // 选中信号 = **只有两端**这两枚圆点（2026-11-23 起中点那枚已删）。
@@ -989,31 +997,43 @@ export function KlineCanvas({
     const lastColor = last.close >= last.open ? p.up : p.down;
     if (lastY >= mainTop && lastY <= mainBottom) {
       // 最新价线走涨跌色（与 App 一致）：它是「现在在哪儿」，而这一根的颜色就是最近的答案。
-      // 与划线同粗（[W_LAST_PRICE] === [W_DRAW_LINE]）：这一条是现价的参照线，比 K 线本身细
-      // 就压不住背景、比划线粗又会抢戏。2026-11-15 曾加到 2（1px 看丢），2026-11-21 收回 1.5（太粗）。
+      // 与划线 / 指标线同粗（同一变量 [W_LINE]）：这一条是现价的参照线。2026-11-15 曾 1px 看丢，
+      // 2026-11-21 收回 1.5（太粗），2026-12-05 起与全线统一 1.25。
       ctx.strokeStyle = lastColor;
-      ctx.lineWidth = W_LAST_PRICE;
+      ctx.lineWidth = W_LINE;
       ctx.setLineDash(LAST_PRICE_DASH);
       hline(ctx, 0, plotW, lastY);
       ctx.setLineDash([]);
     }
 
-    // ── 可见区间最高 / 最低的价线 ──
-    // 从极值那一根拉一条虚线到右缘（币安那张图的画法）：左端咬住极值那根蜡烛、右端接上那枚价签，
-    // 一眼看出「这个数字说的是图上哪个点」。所以它比最新价那条更淡、也不横贯整张图 ——
-    // 左边那半张图不该被两条新线切碎。
-    const drawExtremeLevel = (index: number, price: number) => {
+    // ── 可见区间最高 / 最低的极值标（币安式，2026-12-05）──
+    // 从极值那根蜡烛往右拉一条**短**延长虚线，线尾直接在画布上标出价格数字：
+    // 线短、不横贯全图也不贴右缘，数字跟着线尾走、落在图内 —— 一眼看出「这个数字
+    // 说的是图上哪个点」。旧版（虚线拉到右缘 + 右缘价签）当天上午刚整档移除，
+    // 这是同日按币安样式重做的折中。统一用灰（p.label）：它们是「这段行情的上下沿」
+    // 这类注释，不抢最新价（涨跌色）与划线的注意力。
+    const EXT_LINE_LEN = 28;
+    const drawExtreme = (index: number, price: number) => {
       const y = yOf(toFraction(mainR, price), mainTop, mh);
       if (y < mainTop || y > mainBottom) return;
+      const x0 = Math.max(0, xOf(index));
+      const text = priceText(price);
+      const tw = ctx.measureText(text).width;
+      // 线先按足长画，只有线尾 + 数字会越出绘图区时才缩短：
+      // ⚠️ 不能无条件减去数字宽度 —— 那会让线永远只剩兜底长度（2026-12-05 实测踩过）
+      const x1 = Math.max(x0 + 2, Math.min(x0 + EXT_LINE_LEN, plotW - tw - 8));
       ctx.globalAlpha = 0.5;
       ctx.strokeStyle = p.label;
       ctx.lineWidth = 1;
       ctx.setLineDash([2, 3]);
-      hline(ctx, Math.max(0, xOf(index)), plotW, y);
+      hline(ctx, x0, x1, y);
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
+      // `textBaseline='middle'`（本函数开头统一设过）⇒ 数字与虚线自然同高
+      ctx.fillStyle = p.label;
+      ctx.fillText(text, x1 + 4, y);
     };
-    for (const mark of extremes) drawExtremeLevel(mark.index, mark.price);
+    for (const mark of extremes) drawExtreme(mark.index, mark.price);
 
     // 备注牌**最后盖章**：牌心压在线 y 上，实心牌把线盖掉一截 ⇒ 线看着从牌里穿过去。
     // 放在最新价虚线之后，是为了让牌面永远干净（牌上不许有别的线划过去）。
@@ -1063,7 +1083,7 @@ export function KlineCanvas({
         }
         ctx.globalAlpha = 1;
       }
-      ctx.lineWidth = 1.2;
+      ctx.lineWidth = W_LINE;
       for (const line of pane.lines) {
         ctx.strokeStyle = roleColor(line.role, p);
         strokeLine(ctx, line.values, rs, re, xOf, (i) =>
@@ -1082,7 +1102,7 @@ export function KlineCanvas({
       const x = xOf(cross.index);
       ctx.globalAlpha = 0.7;
       ctx.strokeStyle = p.ink;
-      ctx.lineWidth = 1.5;
+      ctx.lineWidth = 0.5;
       ctx.setLineDash([6, 6]);
       if (cross.onBar || cross.future) vline(ctx, x, mainTop, plotBottom);
       if (cross.y <= mainBottom) {
@@ -1160,15 +1180,8 @@ export function KlineCanvas({
         picked ? p.onAccent : p.paper,
       );
     });
-    // 可见区间的最高 / 最低价：靠那条虚线对回极值那根；最新价后画，同高时由它盖住
-    // （行情本身比注释重要，且那时读数是同一个数）。
-    // 极值线与价签统一用灰（`p.label`）：它们是「这段行情的上下沿」这类注释，
-    // 不该抢最新价（涨跌色）与十字光标读数的注意力（2026-11-15 用户）。
-    for (const mark of extremes) {
-      const y = yOf(toFraction(mainR, mark.price), mainTop, mh);
-      if (y < mainTop || y > mainBottom) continue;
-      drawBadge(priceText(mark.price), y, p.label, p.paper);
-    }
+    // 可见区间最高 / 最低的价签已不再走这一列（2026-12-05）：改为币安式 ——
+    // 极值蜡烛旁的短延长线 + 线尾图内标数，画法见上面「极值标」那段。
     if (lastY >= mainTop && lastY <= mainBottom) {
       // 价签与线同色（涨绿 / 跌红），一眼对得上「这条虚线说的是这个数」
       drawBadge(priceText(last.close), lastY, lastColor, p.paper);
@@ -1372,14 +1385,28 @@ export function KlineCanvas({
   }, [theme, draw]);
 
   /**
-   * 换标的 = 「重开详情」：横向位置回到最新价（缩放不动）。首帧初值已是默认留白，
-   * 这里只处理之后的切换；切周期不走这里 —— 本标的内的横向位置照旧保留。
+   * 各标的的横向位置记忆（2026-12-05 用户：把最新 K 拖到画布中间后切 tab 再切回来，位置不该丢）。
+   *
+   * 键 = symbolKey、值 = 离开那一刻的视窗。**只记 `rightOffset`**（横向停在哪）——
+   * 缩放（可见根数）是全局一份的偏好（2026-10-26 拍板），不随标签分叉。
+   * 没记忆的标的维持原口径：回到最新价的默认留白。会话级内存，重启后回到「最新价」。
+   */
+  const viewMemRef = useRef<Map<string, Viewport>>(new Map());
+  /**
+   * 换标的：先把手上的横向位置存进记忆，再取目标标的的旧位置（没有才回到最新价）。
+   * 首帧初值不算「换」（这里只处理之后的切换）；切周期不走这里 —— 本标的内的横向位置照旧保留。
    */
   const lastSymbolRef = useRef(symbolKey);
   useEffect(() => {
     if (lastSymbolRef.current === symbolKey) return;
+    const prev = lastSymbolRef.current;
     lastSymbolRef.current = symbolKey;
-    vpRef.current = { ...vpRef.current, rightOffset: DEFAULT_RIGHT_BLANK };
+    viewMemRef.current.set(prev, { ...vpRef.current });
+    const mem = viewMemRef.current.get(symbolKey);
+    vpRef.current = {
+      ...vpRef.current,
+      rightOffset: mem ? mem.rightOffset : DEFAULT_RIGHT_BLANK,
+    };
   }, [symbolKey]);
 
   useEffect(() => {
@@ -1582,8 +1609,39 @@ export function KlineCanvas({
       });
 
     /**
+     * 滚轮缩放动画的逐帧步进：把 pending 里累计的目标倍率按**对数行程的 35%/帧**
+     * 消耗（指数趋近）。普通鼠标一格攒下 ~16% 的倍率，60fps 下摊成 2~3 帧，
+     * 肉眼是连续流动而不是跳变；连滚时每格继续往 pending 里累，动画一直接得上。
+     * 行程走完（残量 < 0.4%）就把残量一次应用到位、停表并立即落盘终态。
+     */
+    const ZOOM_EASE = 0.35;
+    const stepZoomAnim = () => {
+      const a = zoomAnimRef.current;
+      a.raf = 0;
+      const n = modelRef.current.series.candles.length;
+      const logLeft = Math.log(a.pending);
+      const step = Math.abs(logLeft) < 0.004 ? a.pending : Math.exp(logLeft * ZOOM_EASE);
+      if (a.axis === 'price') {
+        priceRef.current = zoomPriceView(priceRef.current, step, currentBase());
+      } else {
+        vpRef.current = zoomViewport(vpRef.current, step, a.anchor, n);
+      }
+      a.pending = clampNum(a.pending / step, 1 / 64, 64);
+      draw();
+      if (a.pending === 1) {
+        persistView(); // 行程走完，终态立即落盘
+        return;
+      }
+      persistView(true); // 进行中走防抖，停手才写 localStorage
+      a.raf = requestAnimationFrame(stepZoomAnim);
+    };
+
+    /**
      * 滚轮缩放：默认横轴（时间窗），Shift 改成纵轴（价格量程）。
      * 纵轴这一支与纵向拖拽共用同一套意图量与钳制，方向对齐「向上滚 = 放大」。
+     *
+     * 事件里只做两件事：把本格倍率累进 `zoomAnimRef.pending`（不直接应用 —— 直接应用
+     * 就是每格 16% 的瞬跳，「一顿一顿」正出在这）、然后确保动画循环在跑。
      *
      * 落点在副图上一概不响应（`preventDefault` 仍要做：否则浏览器会去滚
      * `.chart-scroll`，整块画布连着主图一起挪走，那就还是「主图变动了」）。
@@ -1593,29 +1651,18 @@ export function KlineCanvas({
       const { rect, plotW } = geom();
       if (belowMain(e.clientY - rect.top)) return;
       crossRef.current = null;
+      // Blink 在把 Shift+滚轮交给页面之前已经把两个轴换过（垂直滚变成了横向 delta），
+      // 所以哪个轴有值用哪个，符号不变；Firefox 不换轴，走 deltaY 那一支。
+      const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
+      const a = zoomAnimRef.current;
+      a.pending = clampNum(a.pending * Math.exp(delta * 0.0015), 1 / 64, 64);
       if (e.shiftKey) {
-        // Blink 在把 Shift+滚轮交给页面之前已经把两个轴换过（垂直滚变成了横向 delta），
-        // 所以哪个轴有值用哪个，符号不变；Firefox 不换轴，走 deltaY 那一支。
-        const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
-        priceRef.current = zoomPriceView(
-          priceRef.current,
-          Math.exp(delta * 0.0015),
-          currentBase(),
-        );
-        persistView(true);
-        draw();
-        return;
+        a.axis = 'price';
+      } else {
+        a.axis = 'bars';
+        a.anchor = clampNum((e.clientX - rect.left) / plotW, 0, 1);
       }
-      const anchor = clampNum((e.clientX - rect.left) / plotW, 0, 1);
-      const factor = Math.exp(e.deltaY * 0.0015);
-      vpRef.current = zoomViewport(
-        vpRef.current,
-        factor,
-        anchor,
-        modelRef.current.series.candles.length,
-      );
-      persistView(true);
-      draw();
+      if (!a.raf) a.raf = requestAnimationFrame(stepZoomAnim);
     };
 
     /** 复位小标被点到就走 [resetView]，不进入拖拽。 */
@@ -1998,7 +2045,10 @@ export function KlineCanvas({
     };
 
     /**
-     * Esc = 撤掉画了一半的那条直线（待定的第一下），顺手取消选中。
+     * Esc = 取消**画线这件事**：撤掉画了一半的直线（待定的第一下）、
+     * 收回落进划线区的工具（2026-12-05 用户「点击划线可以 esc 取消」——
+     * 举着工具没画不想画了，Esc 就该把工具放回去，`onDrawn` 是现成的收回通道）、
+     * 顺手取消选中。
      * 挂 document 而不是 canvas：canvas 不可聚焦，焦点多半在别处，挂它自己一条都收不到。
      */
     const onKeyDown = (e: KeyboardEvent) => {
@@ -2007,6 +2057,7 @@ export function KlineCanvas({
         pendingRef.current = null;
         draw();
       }
+      if (modelRef.current.tool !== 'none') modelRef.current.onDrawn();
       if (modelRef.current.selection) modelRef.current.onSelect(null);
     };
 
@@ -2044,6 +2095,9 @@ export function KlineCanvas({
       canvas.removeEventListener('dblclick', onDblClick);
       canvas.removeEventListener('contextmenu', onContextMenu);
       document.removeEventListener('keydown', onKeyDown);
+      // 滚轮缩放动画可能还挂着：卸载时停掉，别让 rAF 回调摸已卸载的闭包
+      cancelAnimationFrame(zoomAnimRef.current.raf);
+      zoomAnimRef.current.raf = 0;
     };
   }, [draw, persistView, reportOlder, repinPriceAfterPan]);
 

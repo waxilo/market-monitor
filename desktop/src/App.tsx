@@ -48,7 +48,8 @@ export default function App() {
    * 打开的标签页（= 打开过哪些图）。主窗没有「自选」了（0.1.48 起）：
    * 图表的去留由标签页自己决定 —— 用户不关，它就一直在。
    */
-  const { tabs, active, activeKey, locked, open, close, closeAll, toggleLock, setActive } = useTabs();
+  const { tabs, active, activeKey, locked, open, close, closeAll, toggleLock, setActive, reorder } =
+    useTabs();
   /**
    * 两个市场的全量标的：搜索是**跨市场**的（不再先选现货还是合约），
    * 图表头部与标签也要按市场取币名 / 精度，所以两份都常备。接口层各只拉一次并缓存。
@@ -242,7 +243,7 @@ export default function App() {
             <span className="dot" />
             {connWord ? `${connWord} · 数据源` : '数据源'}
           </button>
-          {/* 主题、快捷键、悬浮窗列表、更新都在这一个入口里（`title` 会跟着更新状态变），
+          {/* 主题、快捷键、更新都在这一个入口里（`title` 会跟着更新状态变），
               圆点 = 更新的存在感：自动下载本身没有声音，这里必须看得见（见 .up-badge）。 */}
           <button
             className="icon-btn up-entry"
@@ -250,7 +251,7 @@ export default function App() {
             title={
               update.ready
                 ? `设置：v${update.readyVersion} 已下载好，点这里进去安装`
-                : '设置：主题 / 网络 / 悬浮窗列表 / 快捷键 / 告警通知 / 更新'
+                : '设置：主题 / 网络 / 快捷键 / 告警通知 / 更新'
             }
           >
             设置
@@ -268,7 +269,7 @@ export default function App() {
           <button
             className="icon-btn icon-only mini-entry"
             onClick={switchToMiniWindow}
-            title="切到悬浮窗：只看悬浮窗列表里的那几条（显示哪些去设置 → 悬浮窗里搜，点悬浮窗切回这里，Alt+D 也行）"
+            title="切到悬浮窗：显示锁定的标签页（没锁就显示当前这张），点悬浮窗切回这里，Alt+D 也行"
           >
             <MiniWindowIcon />
           </button>
@@ -283,7 +284,10 @@ export default function App() {
           tabs={tabs}
           activeKey={activeKey}
           locked={locked}
+          cells={cells}
+          tickSizeOf={(t) => instrumentMap.get(`${t.market}:${t.symbol}`)?.tickSize}
           onActivate={setActive}
+          onReorder={reorder}
           onClose={close}
           onCloseAll={closeAll}
           onToggleLock={toggleLock}

@@ -38,13 +38,6 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// 下载按「每次读写」计时：连接或读取停顿超过它就换源，而不是给整个包设总时限 ——
 /// 几十 MB 的安装包在慢网下也得让它下完。
 const READ_TIMEOUT: Duration = Duration::from_secs(60);
-/// 低速换源：从首个字节起算平均速度，低于它就断开换下一位候选。
-/// 实测（2026-12-04 晚高峰）直连 GitHub 只有 ~28 KB/s、最好的公益加速站 ~40 KB/s，
-/// 一个 ~60MB 的包要磨 20~40 分钟 —— 与其挂在慢源上磨到天荒地老，不如趁早
-/// 换下一位（链上往往有快一个量级的）。ERR 才换源的老规则管不住「慢而不死」的流。
-const MIN_SPEED_BPS: u64 = 48 * 1024;
-/// 低速判定的预热期：TLS / 代理握手计入连接耗时，太早判会把慢启动误杀成低速。
-const SPEED_WARMUP: Duration = Duration::from_secs(8);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(200);
 const MAIN: &str = "main";
 const EVENT: &str = "update-download";
@@ -234,26 +227,6 @@ fn check_effect(previous: Option<&str>, next: Option<&str>) -> CheckEffect {
 /// 在途下载的结果要不要写回：代次对不上说明期间已经换了包，结果必须丢。
 fn should_write_back(run_gen: u64, state_gen: u64) -> bool {
     run_gen == state_gen
-}
-
-/// 「要不要因低速断开重连别的源」的纯函数判定。
-/// 时钟从**首个字节**起算（连接握手不算在速度里），预热期内不判。
-#[derive(Debug, PartialEq, Eq)]
-enum Pace {
-    Keep,
-    TooSlow,
-}
-
-fn pace(elapsed: Duration, downloaded: u64) -> Pace {
-    if elapsed < SPEED_WARMUP {
-        return Pace::Keep;
-    }
-    let speed = downloaded as f64 / elapsed.as_secs_f64();
-    if speed < MIN_SPEED_BPS as f64 {
-        Pace::TooSlow
-    } else {
-        Pace::Keep
-    }
 }
 
 impl UpdateShared {
@@ -627,25 +600,14 @@ async fn download_once(
     let mut bytes: Vec<u8> = Vec::new();
     let mut downloaded: u64 = 0;
     let mut last_emit = Instant::now();
-    // 低速守卫的时钟从首个字节起算：连接 + TLS + 代理握手不该算进「速度」
-    let mut clock: Option<Instant> = None;
     publish_progress(app, 0, total, gen);
     while let Some(chunk) = response
         .chunk()
         .await
         .map_err(|e| format!("读取下载数据失败：{e}"))?
     {
-        let started_at = *clock.get_or_insert_with(Instant::now);
         bytes.extend_from_slice(&chunk);
         downloaded += chunk.len() as u64;
-        // 慢而不死的源直接断开，让 download_and_verify 换下一位候选 ——
-        // 老规则只认「出错才换源」，一个 40KB/s 的流永远不会出错，只会一直磨。
-        if pace(started_at.elapsed(), downloaded) == Pace::TooSlow {
-            return Err(format!(
-                "平均速度低于 {} KB/s，换下一个源重试",
-                MIN_SPEED_BPS / 1024
-            ));
-        }
         if last_emit.elapsed() >= PROGRESS_INTERVAL {
             last_emit = Instant::now();
             publish_progress(app, downloaded, total, gen);
@@ -787,26 +749,5 @@ mod tests {
     fn stale_download_run_is_dropped() {
         assert!(should_write_back(3, 3));
         assert!(!should_write_back(3, 4), "期间换过包 ⇒ 结果作废");
-    }
-
-    /// 低速守卫：预热期内不判（防误杀慢启动），过线后才按**平均**速度判。
-    #[test]
-    fn slow_average_after_warmup_switches_source() {
-        assert_eq!(pace(Duration::from_secs(4), 0), Pace::Keep, "预热期内不判");
-        assert_eq!(
-            pace(Duration::from_secs(20), 100 * 1024),
-            Pace::TooSlow,
-            "20s 才 100KB ≈ 5 KB/s，远低于阈值"
-        );
-        assert_eq!(
-            pace(Duration::from_secs(20), 2 * 1024 * 1024),
-            Pace::Keep,
-            "≈100 KB/s，保留"
-        );
-        assert_eq!(
-            pace(Duration::from_secs(60), 3 * 1024 * 1024),
-            Pace::Keep,
-            "≈50 KB/s，卡着阈值上方"
-        );
     }
 }

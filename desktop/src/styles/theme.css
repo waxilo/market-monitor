@@ -385,19 +385,23 @@ body {
 /* ── 标签条（浏览器的标签页）────────────────────────────────
    一个标签 = 一个「市场 + 标的」的图。标签条是**页面级**的一行，不是卡片：它坐在
    图表卡片的上方、与顶栏同一种「直接落在页面背景上」的观感。
-   标签之间不留缝（浏览器就是这样）：当前那枚抬到卡片色、带发丝边，其余透明；
-   一多就横向滚动（滚动条隐藏），右侧「关闭全部」固定在末尾。 */
+   **独立大卡片**（2026-12-05 用户）：每个标签两行 —— 上排「市场记号 + 名称」、
+   下排「现价 + 24h 涨幅」，涨红跌绿与图表头部同一口径；卡片四角圆角、之间留缝，
+   **不再与图表面板连体**（试过压边 1px 的钳形，圆角接缝效果很差，同日废弃）；
+   激活卡片 = 卡面色 + 发丝边 + 抬升阴影；整条支持按住拖动排序（`useDragSort`，
+   空位与幽灵的形态见 `.drag-row` 那组）。
+   行情没到就显示 `--`。一多就横向滚动（滚动条隐藏），右侧「关闭全部」固定在末尾。 */
 .tabstrip {
   display: flex;
   align-items: center;
   gap: var(--sp-xs);
   min-width: 0;
-  height: 32px;
+  height: 52px;
 }
 .tabstrip-scroll {
   display: flex;
   align-items: stretch;
-  gap: 4px;
+  gap: 6px;
   min-width: 0;
   overflow-x: auto;
   scrollbar-width: none;
@@ -405,36 +409,45 @@ body {
 .tabstrip-scroll::-webkit-scrollbar {
   display: none;
 }
-/* 标签体：市场记号 + 名称 + 锁 + 关闭。定宽上限，名字长了省略，整条不会被一个长名字撑爆 */
+/* 标签体：上排标识 + 下排行情。定宽上限，名字长了省略，整条不会被一个长名字撑爆 */
 .tab {
+  position: relative;
   display: flex;
-  align-items: center;
-  gap: 5px;
+  flex-direction: column;
+  justify-content: center;
+  gap: 3px;
+  min-width: 128px;
   max-width: 210px;
-  min-width: 0;
-  height: 32px;
-  padding: 0 6px 0 9px;
+  height: 52px;
+  padding: 5px 9px 6px;
   border: 1px solid transparent;
-  border-bottom: 0;
-  border-radius: 10px 10px 0 0;
+  border-radius: 10px;
   color: var(--muted);
-  cursor: pointer;
+  cursor: grab;
   user-select: none;
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
-    border-color var(--fast) var(--ease-standard);
+    border-color var(--fast) var(--ease-standard),
+    box-shadow var(--fast) var(--ease-standard);
 }
 .tab:hover {
   background: var(--wash);
   color: var(--ink);
 }
-/* 当前标签：抬成卡片色并接上下面那张图表的边（底边透明，读作「同一块」） */
+/* 当前标签：抬成卡片色并带发丝边 + 抬升阴影（不与面板相连，独立强调） */
 .tab.on {
   background: var(--surface);
   border-color: var(--hairline);
   color: var(--ink);
-  box-shadow: var(--ring);
+  box-shadow: var(--shadow-1), var(--ring);
+}
+/* 上排：市场记号 + 名称。锁/× 绝对定位在卡片右上角（悬停显形），不占排版 */
+.tab-top {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
 }
 .tab-market {
   flex: none;
@@ -457,9 +470,34 @@ body {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  padding-right: 22px;
 }
-/* 标签里的两枚小按钮：默认压暗，悬停到标签上才显形 —— 锁住的那枚常亮（它是个状态） */
+/* 下排：现价 + 涨幅，同涨跌色（没行情 = muted 的 `--`）。两端撑开，卡宽稳定不跳 */
+.tab-quote {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+.tab-price {
+  font-family: var(--mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.tab-chg {
+  flex: none;
+  font-family: var(--mono);
+  font-size: 10px;
+}
+/* 标签里的两枚小按钮：绝对定位在卡片右上角（× 最右、锁在它左边），悬停到标签上才显形 ——
+   锁住的那枚常亮（它是个状态）。按钮不参与拖拽（useDragSort 里 closest('button') 放行点击） */
 .tab-btn {
+  position: absolute;
+  top: 4px;
   flex: none;
   width: 18px;
   height: 18px;
@@ -479,20 +517,16 @@ body {
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard);
 }
+.tab .tab-close {
+  right: 4px;
+}
+.tab .tab-lock {
+  right: 22px;
+}
 .tab:hover .tab-btn,
 .tab.on .tab-btn,
 .tab-btn.on {
   opacity: 1;
-}
-.tab-btn:hover {
-  background: var(--wash-strong);
-  color: var(--ink);
-}
-.tab-btn.on {
-  color: var(--accent);
-}
-.tab-btn.on:hover {
-  color: var(--accent);
 }
 /* 「关闭全部」跟着标签条走：一条没有锁的标签也能点，全锁住时置灰（chip:disabled） */
 .tabstrip .tab-all {
@@ -508,33 +542,6 @@ body {
   width: 0;
   height: 0;
   display: none;
-}
-/* 搜索结果里的「加入悬浮窗」常驻可见：未加入才用强调色。 */
-.row-add {
-  width: 22px;
-  height: 22px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  background: none;
-  border-radius: 7px;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1;
-  cursor: pointer;
-  color: var(--accent);
-  transition:
-    background var(--fast) var(--ease-standard),
-    transform var(--fast) var(--ease-standard);
-}
-.row-add:hover {
-  background: var(--wash-strong);
-}
-.row-add:active {
-  transform: scale(0.9);
-}
-.row-add.on {
-  color: var(--muted);
 }
 .list-hint {
   padding: var(--sp-md) var(--sp-md);
@@ -1196,30 +1203,27 @@ body {
      底下的卡片透上来」：主图已经不画横向网格线（2026-12-03），画布上除了 K 线、
      均线和右缘价签之外就该是一整片白，底色不能跟着父容器换皮。 */
   background: var(--surface);
-  /* 指针 = **空心圆环**，不是系统那个实心十字（2026-10-23 用户）：十字的两根短线正好压在
-     鼠标下的蜡烛上，看 K 线时最想看清的那 10px 被它挡着。圆环中间是空的，环心那根蜡烛
-     一根线都不遮，而环心就是热点（`10 10`）⇒ 瞄准精度不变。
-     ❗只有**一枚**环。早先靠「浅色环＋深色环各与一种底色同色」来兼顾明暗主题，结果那枚
-     本该隐形的环在蜡烛 / 网格上照样显影，看起来就是双圈（2026-10-29 用户两次反馈）。
-     现在用一枚中性灰（`--muted` 同色域）：白底与深底上都看得见，且只看见一圈。
-     环心空腔直径 12px：蜡烛实体（默认 4~8px）能整个露出来。
-     `crosshair` 是**兜底**：位图（SVG data URI）解码失败时退回系统十字，而不是掉成箭头。 */
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='21' height='21'%3E%3Ccircle cx='10' cy='10' r='7' fill='none' stroke='rgba(107,115,131,0.95)' stroke-width='2'/%3E%3C/svg%3E") 10 10, crosshair;
+  /* 指针 = **精致小箭头**（2026-12-05 用户）：不再用空心圆环（2026-10-23~12-04 的形态，
+     历史理由「十字挡蜡烛」见 git log）。白底 + 深描边的经典箭头，白底 / 深底都看得清；
+     `stroke-linejoin: round` 让拐角圆润一点，配 1px 描边算得上「精致」。
+     热点在笔尖（`2 1`），箭身往右下延伸 —— 与系统指针同构，不会误读落点。
+     `default` 是兜底：位图（SVG data URI）解码失败时退回系统箭头。 */
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cpath d='M2 1 L2 14.5 L5.6 11.2 L8 16.5 L10.6 15.4 L8.2 10.2 L12.6 9.8 Z' fill='rgba(255,255,255,0.95)' stroke='rgba(50,54,60,0.9)' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") 2 1, default;
   touch-action: pan-y;
   user-select: none;
 }
 
 /* 压在一条**画线**上（直线线身 / 端点把手 / 水平线）以及拖线过程中的指针 =
-   **四个直角拼成的十字**（2026-10-26 用户：画布指针只许两种形态 —— 圆环与这枚十字，
-   原来的「四角向内的方框」改成十字；拖动时也不再切系统的 grabbing / move / ns-resize）。
-   四个 L 的拐角都朝向中心，臂沿十字的四条边往外伸 ⇒ 拼出一个空心十字的轮廓，
-   中间那条约 4px 宽的十字通道（内沿 7~13）是空的，线和环心的蜡烛照样看得见。
-   ❗与圆环一样只用**一重**笔画（中性灰，白底 / 深底都看得见）；早先叠了两重同形的 L
-   靠「各自与一种底色同色」隐形，实际会看到浅色内沿。
-   线心落在 5/15 上、2px 宽 ⇒ 边落在整数格，1x 下才是实心的。
-   热点在正中（`10 10`）。类由 `KlineCanvas` 的 `applyCursor` 切；`crosshair` 只是位图解码失败时的兜底。 */
+   **抓取手**（2026-12-05 用户）：张开的手掌，语义是「这条线能抓、能拖」——
+   与 TradingView 同一套手势语言。此前的「四角向内十字」（2026-10-26~12-04）退役。
+   ❗系统自带 `grab` 尺寸不可控（Windows 上偏大），改自绘 18px 位图：与默认小箭头
+   同比例。画法 = 羽化风手掌线条**描两遍**：先白色 4 单位（≈3px）当光晕打底，
+   再深色 2 单位（≈1.5px）收边 —— 白底上白光晕隐形、深底上白光晕显形，明暗主题
+   都看得清，且不用做可填充的闭合手掌路径。热点在掌心（`8 12`）。
+   拖动中不另切 `grabbing`（2026-10-26 定：拖线过程保持同一形态）。
+   类由 `KlineCanvas` 的 `applyCursor` 切；路径取自 Feather Icons「hand」（MIT）。 */
 .chart-canvas.is-on-line {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='21' height='21'%3E%3Cpath d='M5 1V5H1M15 1V5H19M19 15H15V19M1 15H5V19' fill='none' stroke='rgba(107,115,131,0.95)' stroke-width='2'/%3E%3C/svg%3E") 10 10, crosshair;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='rgba(255,255,255,0.95)' stroke-width='4'%3E%3Cpath d='M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2'/%3E%3Cpath d='M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2'/%3E%3Cpath d='M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8'/%3E%3Cpath d='M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15'/%3E%3C/g%3E%3Cg stroke='rgba(50,54,60,0.9)' stroke-width='2'%3E%3Cpath d='M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2'/%3E%3Cpath d='M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2'/%3E%3Cpath d='M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8'/%3E%3Cpath d='M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15'/%3E%3C/g%3E%3C/svg%3E") 8 12, grab;
 }
 
 /* 加载遮罩（换标的 / 换周期 / 换数据源时，数据回来之前一直挂着）。
@@ -2066,7 +2070,7 @@ body {
   outline: 2px solid var(--field-focus);
   outline-offset: 1px;
 }
-/* ── 拖动排序的公用外观（周期条 / 悬浮窗配置 / 侧栏自选 共用） ──────────
+/* ── 拖动排序的公用外观（周期条 / 侧栏自选 共用） ──────────
    行为见 `hooks/useDragSort.ts`：它只认「行上有 .slot」「幽灵是 .drag-ghost」，
    视觉全在这一段。改这里就同时改了三处，别再往某个列表里加私有副本。 */
 /* 拖动用的行：不许选字、不许被触摸滚动抢走（cursor 各列表自己定 ——
@@ -2609,140 +2613,6 @@ body {
 }
 .wh-status.bad {
   color: var(--down);
-}
-
-/* ── 设置 → 悬浮窗：显示哪几条 + 搜索添加 ─────────────────────
-   **左右两栏**（0.1.16 起）：左「显示中」列表、右「搜索添加」，各占一半宽、顶端对齐。
-   行本身：币名 计价 〔市场〕 ⋯⋯ 操作。「显示中」整行能拖 ⇒ cursor: grab；
-   搜索结果整行是「加/移」的入口（.pick 换回 pointer），已在列表里的那几条压暗、
-   右侧显示 ✓；键盘 ↑↓ 高亮的那条给 .active 底色（与主窗搜索下拉同一套语法）。
-   市场胶囊在这儿不只是装饰：BTC_USDT 现货/合约各有一条，得能分开。 */
-.mini-split {
-  display: flex;
-  align-items: flex-start;
-  gap: var(--sp-md);
-}
-.mini-col {
-  flex: 1 1 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: var(--sp-xs);
-}
-.mw-scroll {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  /* 条数不设限，不给上限就会把设置面板顶出屏外；两栏的滚动区同高（左列表右结果） */
-  max-height: 240px;
-  overflow-y: auto;
-}
-.mw-row {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 7px 10px;
-  border: 1px solid var(--hairline);
-  border-radius: 10px;
-  background: var(--surface-2);
-  font-size: 12px;
-  cursor: grab;
-  transition:
-    background var(--fast) var(--ease-standard),
-    border-color var(--fast) var(--ease-standard),
-    transform var(--fast) var(--ease-standard),
-    box-shadow var(--fast) var(--ease-standard);
-}
-.mw-row:hover {
-  background: var(--wash);
-  border-color: var(--hairline-strong);
-}
-.mw-row.pick {
-  cursor: pointer;
-}
-/* 已在悬浮窗列表里的搜索结果：压暗一档（右侧那颗 ✓ 是主要信号） */
-.mw-row.pick.on {
-  color: var(--muted);
-}
-/* 键盘 ↑↓ 高亮的那条：与主窗搜索下拉的 .sr-row.active 同一套底色 */
-.mw-row.pick.active {
-  background: var(--accent-soft);
-  border-color: rgba(247, 185, 12, 0.28);
-}
-.mw-name {
-  font-weight: 600;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-.mw-quote {
-  font-size: 10px;
-  color: var(--muted);
-}
-/* 不缩不限：永续/现货两档都是两个字的胶囊，右侧操作位才不会左右跳 */
-.mw-market {
-  flex: none;
-  margin-left: auto;
-  padding: 1px 6px;
-  border: 1px solid var(--hairline);
-  border-radius: var(--r-full);
-  font-size: 10px;
-  color: var(--muted);
-  text-align: center;
-}
-/* 定宽的操作列：一个按钮的位子。幽灵那一行不画按钮，但位子得留着，
-   否则「市场」胶囊会左右跳、飞起来的行也和原行对不齐。 */
-.mw-ops {
-  display: flex;
-  flex: none;
-  justify-content: flex-end;
-  gap: 2px;
-  min-width: 22px;
-}
-.mw-btn {
-  border: 0;
-  background: none;
-  color: var(--muted);
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 1;
-  padding: 3px 5px;
-  border-radius: var(--r-xs);
-  cursor: pointer;
-}
-.mw-btn:hover:not(:disabled) {
-  color: var(--ink);
-  background: var(--wash-strong);
-}
-.mw-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-/* 悬浮窗列表的搜索框（EnglishField 自绘）：与告警通知页的 .wh-input 同一套造型 */
-.ms-input {
-  width: 100%;
-  font-family: var(--mono);
-  font-size: 12px;
-  line-height: 14px;
-  color: var(--ink);
-  background: var(--wash);
-  border: 1px solid transparent;
-  border-radius: 9px;
-  padding: 9px 11px;
-  transition:
-    background var(--fast) var(--ease-standard),
-    border-color var(--fast) var(--ease-standard),
-    box-shadow var(--fast) var(--ease-standard);
-}
-.ms-input:hover {
-  background: var(--wash-strong);
-}
-.ms-input:focus,
-.ms-input[data-focus='1'] {
-  background: var(--surface);
-  border-color: var(--accent);
-  box-shadow: 0 0 0 3px var(--accent-soft);
 }
 
 /* ── 自定义周期：数值 + 单位（分 / 时 / 天 / 月 / 年） ───────────────────── */

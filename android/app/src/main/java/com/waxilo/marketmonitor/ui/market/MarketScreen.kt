@@ -717,7 +717,9 @@ private fun TickerRowItem(
             ListRow(onClick = null) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = row.baseAsset,
+                        // 行标题展示**完整交易对**（BTCUSDT，2026-12-05 用户）：原来只展示
+                        // baseAsset（BTC），同名标的在不同计价币下分不清；市场记号已在副标题里
+                        text = row.id.symbol,
                         style = MaterialTheme.typography.titleMedium,
                         color = colors.ink,
                         maxLines = 1,
