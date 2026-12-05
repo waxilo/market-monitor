@@ -79,6 +79,38 @@ export interface ChartHeights {
  *
  * `availH <= 0` 表示还没量到容器（首帧），按主图下限给一个稳定值。
  */
+/**
+ * 详情悬浮窗（K 线读数底板）的**落位规则**——唯一出处。
+ *
+ * 悬浮窗有两个入口（2026-12-05）：鼠标悬停在某根蜡烛列上、**按住 Tab**（锚在最新 K）。
+ * 两条路共用同一套「右上为默认、贴边翻转、最后夹回绘图区」的手法，抽在这里免得长成两份。
+ *
+ * - 默认落在锚点（指针 / 最新 K）**右上**：右 14 / 上 ~10px；
+ * - 快出右缘整体翻到锚点左侧，快出顶缘翻到下方；
+ * - 最后整体夹回绘图区：不出画布、也不把锚点压在牌子底下。
+ *
+ * 锚点本身越出绘图区（比如最新 K 被平移出可视区，2026-12-05 用户拍板「贴右缘显示」）
+ * 也不拒绝展示：翻转与夹回自然会把它钉在边界内侧。`top`/`bottom` 由调用方给
+ * （悬停路给主图顶到副图区底，保证竖线读数不脱窗）。
+ */
+export function placeReadoutPlate(
+  anchorX: number,
+  anchorY: number,
+  plateW: number,
+  plateH: number,
+  bounds: { plotW: number; top: number; bottom: number },
+): { x: number; y: number } {
+  const GAP = 14;
+  const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+  let x = anchorX + GAP;
+  let y = anchorY - plateH - GAP * 0.7;
+  if (x + plateW > bounds.plotW - 2) x = anchorX - GAP - plateW; // 右缘翻左
+  if (y < bounds.top + 2) y = anchorY + GAP * 0.7; // 顶缘翻下
+  x = clamp(x, 2, Math.max(2, bounds.plotW - plateW - 2));
+  y = clamp(y, bounds.top + 2, Math.max(bounds.top + 2, bounds.bottom - plateH - 2));
+  return { x, y };
+}
+
 export function chartHeights(availH: number, subPaneCount: number): ChartHeights {
   const paneH = paneHeight(availH);
   const subPanesH = subPaneCount * paneH;

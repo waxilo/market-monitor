@@ -52,6 +52,7 @@ import {
 import {
   AXIS_GUTTER,
   chartHeights,
+  placeReadoutPlate,
   READOUT_LINE,
   READOUT_PAD,
   SUB_READOUT_H,
@@ -635,6 +636,21 @@ export function KlineCanvas({
     onBar: boolean;
     future: boolean;
   } | null>(null);
+  /**
+   * **按住 Tab** 展示最新 K 详情（2026-12-05 用户）。
+   *
+   * 此前最新 K 的详情也得把鼠标纵轴挪到那一列才看得到；现在按住 Tab 期间悬浮窗
+   * 常驻锚在最新 K 旁，松开即消失。三条口径（用户拍板）：
+   * · **Tab 优先**——按住期间不管鼠标悬在哪根上都读最新 K，松开恢复悬停逻辑；
+   * · 最新 K 被平移出可视区也**贴缘显示**（落位规则会把它夹回边界内侧）；
+   * · 不画十字竖线——Tab 只负责详情本身，画面不加线。
+   *
+   * 用 ref 不用 state：值变化只需要重画（draw 直调），不值得整树重渲染。
+   * Tab 的默认行为是焦点漫游，图上按它必须 `preventDefault`；输入框里打字不受影响
+   * （见 onKeyDown 里那条守卫）。窗口失焦（Alt+Tab 切走）时清掉，否则回来会挂着一块
+   * 看不见松开的牌子。
+   */
+  const tabHeldRef = useRef(false);
   /** 复位小标上一帧的落点，供点击命中判定；不在图上时为 null。 */
   const badgeRef = useRef<{ x: number; y: number; w: number; h: number } | null>(null);
   /**
@@ -1244,18 +1260,21 @@ export function KlineCanvas({
       }
     }
 
-    // ── 读数（鼠标跟随悬浮窗，2026-12-05 二次改版）──
-    // 曾经**常驻**主图右上角（2026-11-15 从左上挪到右侧），用户改版：整块**跟随指针**，
-    // 指针离开画布就消失；**纵线落在没有 K 线的位置（未来槽 / 留白）也不展示**。
+    // ── 读数（详情悬浮窗，2026-12-05 二次改版）──
+    // 两个入口（同一块底板、同一套落位规则 `placeReadoutPlate`）：
+    // · **按住 Tab**：常驻锚在最新 K（Tab 优先——鼠标悬在别的 K 上也读最新 K）；
+    //   最新 K 被平移出可视区也贴缘显示（落位规则夹回边界内侧），不画十字竖线。
+    // · **悬停**：松开 Tab 时的老口径——指针落在一根真实蜡烛的列上才出，跟着指针走，
+    //   指针离开画布就消失；纵线落在未来槽 / 留白（没有 K 线）不展示（2026-12-05 用户）。
     // 悬停列读那根（只认横坐标、纵坐标不参与，2026-11-03 口径不变）。
-    // 位置：默认指针**右上**（右 14 / 上 ~10px），快出右缘翻到指针左侧、快出顶缘翻到下方，
-    // 再整体夹回绘图区 —— 不出画布、也不把指针压在牌底下。副图读数（各副图左上角）不跟。
     // 底下垫一层 86% 纸色的圆角薄垫，压在蜡烛 / 布林线上也读得清 ——
-    // 无描边、无阴影，它是浮在图上的一块读数，不是卡片。
-    const reading = !!cross && cross.onBar && cross.index >= rs && cross.index <= re;
-    const idx = reading && cross ? clampNum(cross.index, 0, n - 1) : n - 1;
+    // 无描边、无阴影，它是浮在图上的一块读数，不是卡片。副图读数（各副图左上角）不跟。
+    const tabShow = tabHeldRef.current;
+    const hoverShow =
+      !tabShow && !!cross && cross.onBar && cross.index >= rs && cross.index <= re;
     // K 线详情**一个数据一行**（2026-12-05 用户）：时间 / 开 / 高 / 低 / 收 / 较上根
     // 各占一行，不再挤成一长条 —— candleRowSegments 本来就一段一色，拆行后配色原样保留。
+    const idx = hoverShow && cross ? clampNum(cross.index, 0, n - 1) : n - 1;
     const rows: TextSegment[][] = candleRowSegments(list[idx], list[idx - 1], dec, minutes, p).map(
       (seg) => [seg],
     );
@@ -1274,30 +1293,31 @@ export function KlineCanvas({
       plotW - (READOUT_X - padX) * 2,
     );
     const plateH = padY * 2 + READOUT_LINE * rows.length;
-    // 悬浮窗只认**真实蜡烛**（2026-12-05 用户）：纵线落在未来槽 / 右侧留白（没有 K 线）
-    // 就不展示 —— 那里读出来的是「最新一根」，和光标位置对不上，反而误导。
-    if (cross && cross.onBar && cross.index >= rs && cross.index <= re) {
-      const GAP = 14;
-      const px = xOf(cross.index);
-      const py = clampNum(cross.y, mainTop, plotBottom);
-      let plateX = px + GAP;
-      let plateY = py - plateH - GAP * 0.7;
-      if (plateX + plateW > plotW - 2) plateX = px - GAP - plateW; // 右缘翻左
-      if (plateY < mainTop + 2) plateY = py + GAP * 0.7; // 顶缘翻下
-      plateX = clampNum(plateX, 2, Math.max(2, plotW - plateW - 2));
-      plateY = clampNum(plateY, mainTop + 2, Math.max(mainTop + 2, plotBottom - plateH - 2));
-      const textX = plateX + padX;
+    const plateAnchor = tabShow
+      ? // Tab 锚最新 K：x 取末根槽位（平移出可视区时由落位规则夹回边缘），
+        // y 取最新价——牌子大体悬在最新蜡烛 / 最新价虚线旁边
+        { x: xOf(n - 1), y: clampNum(lastY, mainTop, plotBottom) }
+      : hoverShow && cross
+        ? { x: xOf(cross.index), y: clampNum(cross.y, mainTop, plotBottom) }
+        : null;
+    if (plateAnchor) {
+      const pos = placeReadoutPlate(plateAnchor.x, plateAnchor.y, plateW, plateH, {
+        plotW,
+        top: mainTop,
+        bottom: plotBottom,
+      });
+      const textX = pos.x + padX;
 
       ctx.save();
       ctx.beginPath();
-      ctx.rect(plateX, plateY, plateW, plateH);
+      ctx.rect(pos.x, pos.y, plateW, plateH);
       ctx.clip();
       ctx.globalAlpha = 0.86;
       ctx.fillStyle = p.paper;
-      roundRect(ctx, plateX, plateY, plateW, plateH, 6);
+      roundRect(ctx, pos.x, pos.y, plateW, plateH, 6);
       ctx.globalAlpha = 1;
       rows.forEach((row, r) => {
-        drawTextSegments(ctx, row, textX, plateY + padY + READOUT_LINE * r + READOUT_LINE / 2);
+        drawTextSegments(ctx, row, textX, pos.y + padY + READOUT_LINE * r + READOUT_LINE / 2);
       });
       ctx.restore();
     }
@@ -2070,13 +2090,37 @@ export function KlineCanvas({
      * 挂 document 而不是 canvas：canvas 不可聚焦，焦点多半在别处，挂它自己一条都收不到。
      */
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key !== 'Escape') return;
-      if (pendingRef.current) {
-        pendingRef.current = null;
+      if (e.key === 'Escape') {
+        if (pendingRef.current) {
+          pendingRef.current = null;
+          draw();
+        }
+        if (modelRef.current.tool !== 'none') modelRef.current.onDrawn();
+        if (modelRef.current.selection) modelRef.current.onSelect(null);
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      // 输入框里 Tab 是正常的焦点/缩进键，不拦（搜索框、备注框都不受影响）
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      e.preventDefault();
+      // keydown 按住会连发，置过位就不用再重画
+      if (!tabHeldRef.current) {
+        tabHeldRef.current = true;
         draw();
       }
-      if (modelRef.current.tool !== 'none') modelRef.current.onDrawn();
-      if (modelRef.current.selection) modelRef.current.onSelect(null);
+    };
+
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (e.key !== 'Tab' || !tabHeldRef.current) return;
+      tabHeldRef.current = false;
+      draw();
+    };
+
+    const onBlur = () => {
+      if (!tabHeldRef.current) return;
+      tabHeldRef.current = false;
+      draw();
     };
 
     /**
@@ -2103,6 +2147,8 @@ export function KlineCanvas({
     canvas.addEventListener('dblclick', onDblClick);
     canvas.addEventListener('contextmenu', onContextMenu);
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('keyup', onKeyUp);
+    window.addEventListener('blur', onBlur);
     return () => {
       canvas.removeEventListener('wheel', onWheel);
       canvas.removeEventListener('pointerdown', onPointerDown);
@@ -2113,6 +2159,8 @@ export function KlineCanvas({
       canvas.removeEventListener('dblclick', onDblClick);
       canvas.removeEventListener('contextmenu', onContextMenu);
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onBlur);
       // 滚轮缩放动画可能还挂着：卸载时停掉，别让 rAF 回调摸已卸载的闭包
       cancelAnimationFrame(zoomAnimRef.current.raf);
       zoomAnimRef.current.raf = 0;
