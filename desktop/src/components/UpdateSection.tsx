@@ -30,6 +30,8 @@ export function UpdateSection({ controller }: { controller: UpdateController }) 
     error,
     download,
     auto,
+    autoInstall,
+    toggleAutoInstall,
     check,
     beginDownload,
     install,
@@ -67,6 +69,22 @@ export function UpdateSection({ controller }: { controller: UpdateController }) 
       <p className="up-hint">
         加速站同时用于检查更新与下载；某一站不通时会自动回退到直连和其他站。
         开 VPN 时 GitHub 会按出口 IP 拒绝，检查失败就换一个加速站。
+      </p>
+
+      <div className="up-meta-row">
+        <span className="up-label">自动安装</span>
+        <label className="src-auto">
+          <input
+            type="checkbox"
+            checked={autoInstall}
+            onChange={(e) => toggleAutoInstall(e.target.checked)}
+          />
+          <span>每天 05:00 自动安装</span>
+        </label>
+      </div>
+      <p className="up-hint">
+        开启后每天凌晨 5 点自动检查并下载新版本，装完自动重启应用；窗口收进托盘也照常执行。
+        挑凌晨下载还能躲开晚高峰——那时直连 GitHub 通常快一个量级。
       </p>
 
       <div className="up-actions">
