@@ -215,6 +215,50 @@ data class DrawGuideLine(
 )
 
 /**
+ * 直线拖动的**逐帧预览**（2026-12-08）：改角度 / 整根平移时手势侧每帧发来的
+ * 「哪条线 + 两端最新锚点」。
+ *
+ * ❗它只住 `KlineChart` 内部的本地 state，**不再逐帧绕 ViewModel 草稿** —— 旧链路
+ * （手势 → `dragDrawLine` 转换 → StateFlow → DetailScreen 整屏重组 → 回传重画）每帧慢好几拍，
+ * 用户看到的就是「两端把手拖在手指后面」。桌面端是 pointermove 里同步重画（零跳转），
+ * 这份本地预览 + 绘制阶段直读与它同口径；图内的直线工具准星 `trendCrosshair`
+ * 走的正是同一款快路径，这次把拖已有线也接上来。
+ */
+internal data class TrendDragPreview(
+    val id: Long,
+    val a1: TrendAnchor,
+    val a2: TrendAnchor,
+)
+
+/**
+ * 把直线拖动预览并进绘制清单：**顶替同 id 的那条直线**（保存线让位给预览、
+ * ViewModel 草稿不再逐帧来），其余线原样保留。
+ *
+ * 预览线以**原线为基底** `copy`：备注牌 / 价牌显隐 / 虚线 / 告警色这些用户属性
+ * 原样保留（只有锚点在动）—— 旧链路里这些是 `toChartLine(existing)` 从原行带过来的，
+ * 抽成纯函数后这个「带属性」的责任落在 `base.copy` 上，不能丢，否则拖一下
+ * 备注和线型就被重置成缺省。原线不在清单里（新建草稿 id=0 的成交瞬间）则以缺省属性起底，
+ * 与旧草稿一致。预览恒 `dragging = true`（黄色 + 加粗的临时样式）。
+ *
+ * 水平线不受影响：它的拖动仍走 ViewModel 草稿链路（2026-12-08 用户拍板本次只改直线）。
+ * 纯函数，Compose 之外可测（TrendPreviewMergeTest）。
+ */
+internal fun mergeTrendPreview(
+    lines: List<DrawGuideLine>,
+    preview: TrendDragPreview?,
+): List<DrawGuideLine> {
+    if (preview == null) return lines
+    val base = lines.firstOrNull { it.kind == ChartLineKind.TREND && it.id == preview.id }
+        ?: DrawGuideLine(id = preview.id, kind = ChartLineKind.TREND)
+    return lines.filterNot { it.kind == ChartLineKind.TREND && it.id == preview.id } +
+        base.copy(
+            anchor1 = preview.a1,
+            anchor2 = preview.a2,
+            dragging = true,
+        )
+}
+
+/**
  * 落库画线 → 图表位置语言：绝对时间戳按「首根蜡烛开盘时间 + 周期」折回分数下标。
  *
  * 每次现算、不缓存：序列头部一变（翻页前插历史、切周期）下标就要整体重折 ——
@@ -686,6 +730,16 @@ fun KlineChart(
         mutableStateOf<Offset?>(null)
     }
     /**
+     * 直线**拖已有线**的逐帧预览（2026-12-08）。与 `trendCrosshair` 同款快路径：
+     * 手势协程每帧直写、绘制阶段直读（合并见 [mergeTrendPreview]），不绕 ViewModel ——
+     * 绕一圈的表现就是「两端把手拖在手指后面」。ViewModel 草稿只在松手提交那一刻
+     * 写一次（见 onTrendCommit 接线），拖动期间 DetailScreen 不再整屏重组。
+     * 换工具/换标的/换周期即作废（key 与准星同步）；提交与手势收尾各自清空。
+     */
+    var trendDragPreview by remember(drawTool, symbolKey, interval.storageKey) {
+        mutableStateOf<TrendDragPreview?>(null)
+    }
+    /**
      * 绘图区几何、根数、序列与自动量程同样必须读**实时**值。
      *
      * 它们都是 `pointerInput` key 的候选，但**一个都不能真进 key**：key 一变协程就重启，
@@ -931,6 +985,12 @@ fun KlineChart(
         else -> drawLines.filter { it.dragging }
     }
 
+    /**
+     * 直线拖动预览合并（2026-12-08，见 [mergeTrendPreview]）：画布与价牌（[LineBadges]）
+     * 都用这一份 —— 预览顶替同 id 直线后，把手、线身、价牌三处跟手指**同一帧**。
+     */
+    val effectiveDrawLines = mergeTrendPreview(visibleDrawLines, trendDragPreview)
+
     Box(modifier = modifier.fillMaxSize()) {
         Canvas(
             modifier = Modifier
@@ -1049,18 +1109,31 @@ fun KlineChart(
                         // 直线两敲的十字辅助线：抓着拖（按下不传送），松手不清（见手势尾部）
                         onTrendCrosshair = { trendCrosshair = it },
                         onTrendCrosshairGet = { trendCrosshair },
+                        // 拖已有线的逐帧预览：只写图内本地 state（快路径，同帧上屏），
+                        // **不再逐帧进 ViewModel** —— 旧链路每帧穿 StateFlow + DetailScreen
+                        // 整屏重组，两端把手拖在手指后面（2026-12-08 用户报）。
+                        // ViewModel 草稿挪到 onTrendCommit 里一次性补写（见下）。
                         onTrendDrag = { id, a1, a2 ->
-                            drawDrag(
-                                DrawGuideLine(
-                                    id = id,
-                                    kind = ChartLineKind.TREND,
-                                    anchor1 = a1,
-                                    anchor2 = a2,
-                                    dragging = true,
-                                ),
-                            )
+                            trendDragPreview = TrendDragPreview(id, a1, a2)
                         },
-                        onTrendCommit = { id -> drawCommit(id) },
+                        onTrendCommit = { id ->
+                            // 松手提交：把本地预览的最终锚点一次性写进 ViewModel 草稿，
+                            // 再走原有落库链（commitDrawLine 读 drawDraft，告警阈值搬迁等口径不变）。
+                            // 草稿由 DetailScreen 的 remember 顶替同 id 保存线，提交瞬间显示不跳。
+                            trendDragPreview?.let { preview ->
+                                drawDrag(
+                                    DrawGuideLine(
+                                        id = preview.id,
+                                        kind = ChartLineKind.TREND,
+                                        anchor1 = preview.a1,
+                                        anchor2 = preview.a2,
+                                        dragging = true,
+                                    ),
+                                )
+                            }
+                            drawCommit(id)
+                            trendDragPreview = null
+                        },
                         onTrendDelete = { id -> drawDelete(id) },
                         onGestureStart = {
                             // 冻结价格基准：整场手势里价格轴不再随可见区间重算（见 priceBase）
@@ -1070,6 +1143,10 @@ fun KlineChart(
                         onGestureEnd = {
                             val frozen = priceBase
                             priceBase = null
+                            // 直线拖动预览的兜底清理：正常提交在 onTrendCommit 里已清；
+                            // 拖动中插入双指缩放（预览被废弃、不提交）或任何没走到提交的
+                            // 收尾，都由这里清掉，不让残留锚点画在图上。
+                            trendDragPreview = null
                             // 横向平移松手**不重新适配**纵向量程（2026-10-26 用户报）：
                             // 冻结的量程若直接交回自动量程，它会按新窗口重算，K 线整块上下跳一下
                             // —— 看着就像「拖到历史时自动把 K 线摆回画布中间」。
@@ -1187,8 +1264,8 @@ fun KlineChart(
                 }
                 // 视觉画线压在告警线之后、蜡烛之上同区：它是用户手写的「记号」，
                 // 被红色告警线盖住时无所谓，反过来告警线该让位给刚拖的黄色画线
-                if (visibleDrawLines.isNotEmpty()) {
-                    drawDrawLines(visibleDrawLines, geo, palette, mainRange, ::anchorPx, selectedLine)
+                if (effectiveDrawLines.isNotEmpty()) {
+                    drawDrawLines(effectiveDrawLines, geo, palette, mainRange, ::anchorPx, selectedLine)
                 }
                 // 直线工具的十字辅助线：**选中工具就画**（2026-10-14）—— 没动过画在图中央
                 // 待命，定完第一点停在种子点上，拖动中逐帧跟手。用户拖着它走、松手定点，
@@ -1271,7 +1348,7 @@ fun KlineChart(
             // 备注牌仍在左端。
             LineBadges(
                 alertLines = visibleAlertLines,
-                drawLines = visibleDrawLines,
+                drawLines = effectiveDrawLines,
                 range = mainRange,
                 geo = geo,
                 density = density,
