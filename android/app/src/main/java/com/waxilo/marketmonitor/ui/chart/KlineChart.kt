@@ -48,8 +48,10 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextMeasurer
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
@@ -613,6 +615,9 @@ fun KlineChart(
      * K 线，标就换成新窗口的极值，回答的是「眼前这段的高低」。
      */
     val extremes = remember(series, dataWindow) { series.extremeMarks(dataWindow) }
+    // 极值标线尾的灰字（2026-12-08 改币安式短标）：与右轴价签同一套字形与小数位
+    val extremeMeasurer = rememberTextMeasurer()
+    val extremeStyle = rememberPriceTagStyle()
     /** 纵向缩放/平移的基准：手势中为冻结值，平时为自动量程（见 [priceBase]）。 */
     val rangeBase = priceBase ?: autoRange
     val mainRange = remember(rangeBase, priceZoom, pricePan) {
@@ -1176,7 +1181,7 @@ fun KlineChart(
                 drawCandles(series, plot, geo, palette, mainRange)
                 drawOverlays(series, plot, geo, palette, mainRange)
                 drawLastPrice(series, geo, palette, mainRange)
-                drawExtremeLevels(extremes, plot, geo, palette, mainRange)
+                drawExtremeLevels(extremes, plot, geo, palette, mainRange, tickSize, extremeStyle, extremeMeasurer)
                 if (visibleAlertLines.isNotEmpty()) {
                     drawAlertLines(visibleAlertLines, geo, palette, mainRange, selectedLine)
                 }
@@ -1251,10 +1256,9 @@ fun KlineChart(
                 // 而「这是哪个价位」正是划线的全部意义（全屏里还要据此建预警线）。
                 // 它优先级高于最新价，长按时压在上面（见上方清单说明）。
                 crosshairPriceTag(crosshair, geo)?.let { add(it) }
-                // 可见区间的最高 / 最低价：与其余价标同住右轴那一列，靠那条虚线对回极值那根。
-                extremes.forEach { mark ->
-                    extremePriceTag(mark, mainRange, geo)?.let { add(it) }
-                }
+                // 可见区间的最高 / 最低价**不再住这一列**（2026-12-08 与桌面端对齐）：
+                // 币安式短标（短虚线 + 线尾灰字）已由 drawExtremeLevels 画在图内，
+                // 右轴那一列只留给最新价与十字光标。
             }
             RightPriceBadges(
                 tags = rightPriceTags,
@@ -1909,10 +1913,28 @@ private fun DrawScope.drawLastPrice(
 }
 
 /**
- * 可见窗口最高 / 最低价的引线：从极值那一根拉一条很淡的虚线到右轴。
- * 左端咬住极值那根蜡烛、右端接上轴上的价签（见 [extremePriceTag]），一眼看出
- * 「这个数字说的是图上哪个点」。它比最新价那条更淡、也不横贯整张图 ——
- * 左边那半张图不该被两条新线切碎。
+ * 极值标线尾的落位（纯几何，与桌面端 `EXT_LINE_LEN` 同一公式）：
+ * `x1 = max(x0 + 最小段, min(x0 + 足长, 绘图区右缘 − 数字宽 − 尾垫))`。
+ * 正常走足长；线尾 + 数字会越出绘图区时缩短；极端贴右兜底最小段。
+ * ⚠️ 不能无条件减数字宽度 —— 那会让线永远只剩兜底长度（桌面端 2026-12-05 实测踩过）。
+ */
+internal fun extremeTailX(
+    x0: Float,
+    plotWidthPx: Float,
+    textWidthPx: Float,
+    lineLenPx: Float,
+    tailPadPx: Float,
+    minSegPx: Float,
+): Float =
+    maxOf(x0 + minSegPx, minOf(x0 + lineLenPx, plotWidthPx - textWidthPx - tailPadPx))
+
+/**
+ * 可见窗口最高 / 最低价的**币安式极值标**（2026-12-08 与桌面端对齐，替代旧的
+ * 「虚线拉满右轴 + 右轴价签」）：从极值那根往右拉一条**短**虚线（28dp），线尾
+ * 直接标出价格数字 —— 线短、不横贯全图也不贴右缘，数字跟着线尾走、落在图内，
+ * 一眼看出「这个数字说的是图上哪个点」。灰、半透明：它们是「这段行情的上下沿」
+ * 这类注释，不抢最新价（涨跌色）与划线的注意力。极值被纵向缩放/平移推出取景时
+ * 不画（钉在边上会冒充「这段的极值」）。
  */
 private fun DrawScope.drawExtremeLevels(
     marks: List<ExtremeMark>,
@@ -1920,16 +1942,40 @@ private fun DrawScope.drawExtremeLevels(
     geo: ChartGeo,
     palette: ChartPalette,
     range: ValueRange,
+    tickSize: BigDecimal?,
+    style: TextStyle,
+    measurer: TextMeasurer,
 ) {
+    val lineLen = EXTREME_LINE_LEN_DP.dp.toPx()
+    val tailPad = EXTREME_TAIL_PAD_DP.dp.toPx()
+    val minSeg = EXTREME_MIN_SEG_DP.dp.toPx()
+    val gap = EXTREME_TEXT_GAP_DP.dp.toPx()
     marks.forEach { mark ->
         val y = geo.yOf(range.toFraction(mark.price), geo.mainTopPx, geo.mainHeightPx)
         if (y !in geo.mainTopPx..(geo.mainTopPx + geo.mainHeightPx)) return@forEach
+        val x0 = geo.xOf(mark.index, plot).coerceAtLeast(0f)
+        val text = PriceFormatter.localeNumber(mark.price, PriceFormatter.decimalsFor(tickSize))
+        val layout = measurer.measure(AnnotatedString(text), style, density = this)
+        val x1 = extremeTailX(
+            x0 = x0,
+            plotWidthPx = geo.plotWidthPx,
+            textWidthPx = layout.size.width.toFloat(),
+            lineLenPx = lineLen,
+            tailPadPx = tailPad,
+            minSegPx = minSeg,
+        )
         drawLine(
             color = palette.label.copy(alpha = 0.5f),
-            start = Offset(geo.xOf(mark.index, plot).coerceAtLeast(0f), y),
-            end = Offset(geo.plotWidthPx, y),
+            start = Offset(x0, y),
+            end = Offset(x1, y),
             strokeWidth = 1f,
             pathEffect = PathEffect.dashPathEffect(floatArrayOf(2f, 3f)),
+        )
+        // 竖直居中在虚线上（对应桌面 textBaseline='middle'）
+        drawText(
+            layout,
+            color = palette.label,
+            topLeft = Offset(x1 + gap, y - layout.size.height / 2f),
         )
     }
 }
@@ -2315,15 +2361,20 @@ private fun CrosshairTimeBadge(
  *
  * 太近就原地叠住、不互相挪 —— 让谁露出来只由这一层决定：
  * · 十字光标 —— 长按正在查看的价位，用户此刻要读的就是它，必须压在最上面；
- * · 最新价 —— 平时那一列的主读数，没有长按读数盖着时它总在上面；
- * · 可见区间最高 / 最低 —— 图上这段的极值，辅助读图。
+ * · 最新价 —— 平时那一列的主读数，没有长按读数盖着时它总在上面。
+ *   （可见区间最高 / 最低 2026-12-08 起退场：改币安式短标画在图内，不再占这一列。）
  *
  * **划线（告警线 / 水平画线）不在这张清单里**（2026-11-04 用户）：它的价位浮在画布左端，
  * 与右轴这一列行情读数分开，见 [LineBadges]。
  */
 private const val PRICE_BADGE_PRIORITY_CROSSHAIR = 5
 private const val PRICE_BADGE_PRIORITY_LAST = 4
-private const val PRICE_BADGE_PRIORITY_EXTREME = 2
+
+/** 极值标的几何常量（与桌面端 `EXT_LINE_LEN` 同口径，2026-12-08 对齐）。 */
+private const val EXTREME_LINE_LEN_DP = 28
+private const val EXTREME_TEXT_GAP_DP = 4
+private const val EXTREME_TAIL_PAD_DP = 8
+private const val EXTREME_MIN_SEG_DP = 2
 
 /**
  * 右轴价格标的一个候选。
@@ -2431,25 +2482,6 @@ private fun ChartSeries.extremeMarks(window: IntRange): List<ExtremeMark> {
  */
 private fun crosshairPriceTag(crosshair: Crosshair?, geo: ChartGeo): RightPriceTag? =
     crosshair?.let { rightPriceTag(it.yPx, PRICE_BADGE_PRIORITY_CROSSHAIR, geo) }
-
-/**
- * 可见区间极值（最高 / 最低）的右轴价签。
- *
- * 与那条从极值拉过来的虚线成对：线落在图上哪一根、标就落在轴的同一高度。
- * 显示的价走 [RightPriceTag.exactPrice]（就是那根 K 线的高低），不经 y 反算 ——
- * 反算会按刻度四舍五入，标出来的数字就和 K 线读数对不上。
- * 极值被纵向缩放/平移推出取景时不画（钉在边上会冒充「这段的极值」）。
- */
-private fun extremePriceTag(mark: ExtremeMark, range: ValueRange, geo: ChartGeo): RightPriceTag? {
-    val y = geo.yOf(range.toFraction(mark.price), geo.mainTopPx, geo.mainHeightPx)
-    if (y !in geo.mainTopPx..(geo.mainTopPx + geo.mainHeightPx)) return null
-    return RightPriceTag(
-        yPx = y,
-        accent = null,
-        priority = PRICE_BADGE_PRIORITY_EXTREME,
-        exactPrice = mark.price,
-    )
-}
 
 /**
  * 右轴那一列价格标的总绘制口。
