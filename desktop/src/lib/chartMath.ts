@@ -449,12 +449,17 @@ export const ZOOM_WHEEL_SENS = 0.0009;
 /**
  * 缩放动画的对数行程**每帧消耗比例**：剩余行程按 `exp(log(remaining) * ease)` 指数趋近。
  * 旧值 0.35 每格 9 帧就收尾（~150ms），慢滚（间隔 >150ms）时格与格之间出现静止段；
- * 0.18 把单格行程摊成 ~12 帧（~200ms），5 格/秒的中速滚动动画恰好首尾相接。
+ * 0.18 单格行程摊成 12 帧（~200ms，配合 [ZOOM_EASE_EPS] 提前收口），5 格/秒的中速
+ * 滚动动画恰好首尾相接。
  */
 export const ZOOM_EASE = 0.18;
 
-/** 行程残量低于这个对数差就一步到位（肉眼不可辨的 <0.4% 倍率）。 */
-export const ZOOM_EASE_EPS = 0.004;
+/**
+ * 行程残量低于这个对数差就一步到位。0.012 = 终帧残量 ≤1.2% 倍率 —— 肉眼不可辨，
+ * 但把单格尾程从 18 帧收短到 12 帧：缩放动画每帧都是一次全量重画，长尾 × 持续滚动
+ * 就是掉帧（2026-12-08 用户报，同日基准与修法见 `.workbuddy/tmp/2026-12-08-zoom/`）。
+ */
+export const ZOOM_EASE_EPS = 0.012;
 
 /**
  * 缩放动画的一帧步进（纯函数，供 [KlineCanvas] 的 rAF 循环与校验脚本共用）：
@@ -608,31 +613,35 @@ export interface BodyRect {
 
 /**
  * 一根柱体在槽里的落位。`centerX` 是这一根的中心（浮点，通常就是 `xOf(i)`），
- * `slot` 是槽宽（绘图宽 / 可见根数）。
+ * `slot` 是槽宽（绘图宽 / 可见根数），`dpr` 是画布的 devicePixelRatio。
+ *
+ * **全程在设备像素里计算**（2026-12-08 重定）：旧版在 CSS 像素粒度上要求
+ * 「实体 ≤ 槽宽 − 2px 缝」，槽宽降到 4px 时上限只剩 2、取奇数后 = 1px ——
+ * 实体塌成和影线一样粗的细线（用户报「明明还有很多，突然就切成细的了」）。
+ * 而高 DPI 屏（Windows 125%/150%）上 4css px 的槽在设备像素里有 5~6dpx，
+ * 放得下「实体 + 缝」。缝只保证 ≥ 1 个**设备像素**：缝列与实体边缘都落在设备像素
+ * 网格上（整列留空、零抗锯齿侵蚀）。旧规则的「名义 2px 缝」正是在防抗锯齿吃缝 ——
+ * CSS 粒度下边缘半遮半露，1px 名义缝肉眼就没了；设备粒度对齐后这个敌人不存在了，
+ * 恒 1 设备像素的缝在屏幕上就是一条清晰的背景色列，2026-11-21 的「糊成色带」不会复发。
  *
  * 三条约束，按优先级排：
  *
- * 1. **柱心必须与影线共线**。影线是 1px 的 `vline`，中心落在 `Math.round(x) + 0.5`
- *    （那一列像素的正中，见 KlineCanvas）。柱体只有取**奇数宽 + 整数左缘**时，中心才正好
- *    等于同一点：`left + w/2 = round(centerX) + 0.5`。偶数宽的中心只能落在像素边界（整数）上，
- *    与影线差半像素；窄槽再叠上 `round(centerX - w/2)` 的取整，误差会到整整 1px ——
- *    2026-11-21 用户带图报的「蜡烛的芯和蜡烛没有居中对齐」就是这个（原来窄槽只顾着留缝，
- *    走了一条偶数宽 + 取整左缘的捷径）。
- * 2. **槽里必须留出看得见的缝**。缩到槽宽 3~7px 时，`Math.round(slot * 0.66) | 1` 会算出
- *    3~5px —— 占去槽宽的大半，相邻两根只剩零点几像素，一整排 K 线糊成连续的色带
- *    （2026-11-21 用户报「缩放时 K 线贴在一起」）。所以宽度上限是 `floor(slot) - 2`：
- *    名义 2px 是有原因的 —— 画布按 devicePixelRatio 缩放后左右边缘各有一层抗锯齿，
- *    实测（`desktop/.workbuddy/tmp/verify-candle-gap-cdp.mjs`）名义 2px 的缝在屏幕上
- *    只剩约 1px，名义 1px 就等于没有。
- * 3. 两条打架时**让宽度、不让对齐**：向上取的那一档奇数放不进上限，就往下取一档
- *    （密区最多细 1px，肉眼看不出来；而错位 1px 与糊成一条都一眼可见）。
+ * 1. **柱心与影线近似共线**。柱心压在 `round(centerX * dpr) + 0.5` 个设备像素上；
+ *    影线仍吸在 CSS 网格（`vline`），偏差 ≤ 0.5/dpr 个 CSS 像素、始终被实体盖住，
+ *    肉眼不可辨（旧版 1px 整档错位的病灶在设备粒度下天然消失）。
+ * 2. **槽里必须留缝**（见上），宽度按 0.58 槽宽起算（BODY_SHARE）。
+ * 3. 两条打架时**让宽度、不让对齐**：向上取的那一档奇数放不进上限就往下取一档。
+ *
+ * 返回值仍是 **CSS 单位**（fillRect 直接用）：`w = wD / dpr`、`left` 落在 1/dpr 网格。
  */
-export function candleBodyRect(centerX: number, slot: number): BodyRect {
-  const cap = Math.max(1, Math.floor(slot) - 2);
-  const wanted = Math.max(1, Math.round(slot * BODY_SHARE));
-  // 向上取一档奇数（比名义宽粗 0~1px）：奇数宽才有「整数左缘 + 柱心压半像素」的解
+export function candleBodyRect(centerX: number, slot: number, dpr = 1): BodyRect {
+  const d = Math.max(1, dpr);
+  const slotD = Math.max(1, slot * d);
+  const cap = Math.max(1, Math.floor(slotD) - 1);
+  const wanted = Math.max(1, Math.round(slotD * BODY_SHARE));
+  // 向上取一档奇数（奇数宽才有「整数设备左缘 + 柱心压半设备像素」的解）
   let w = wanted | 1;
   if (w > cap) w = Math.max(1, (wanted - 1) | 1);
-  // w 恒为奇数 ⇒ left 恒为整数，柱心 = round(centerX) + 0.5，与影线严格重合
-  return { left: Math.round(centerX) - (w - 1) / 2, w };
+  const centerD = Math.round(centerX * d);
+  return { left: (centerD - (w - 1) / 2) / d, w: w / d };
 }

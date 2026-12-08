@@ -406,10 +406,32 @@ export function overlayFamilies(series: ChartSeries): ChartLine[][] {
   return [ma, ema, bollLines].filter((family) => family.length > 0);
 }
 
+/**
+ * 可见窗口内 K 线影线（low/high 两列）的极值，与 [rangeOf] 同语义但**按下标直扫**、
+ * 零分配。旧写法 `candles.map(c => c.low)` 每帧对**整个序列**分配两个数组 ——
+ * mainRange 在 draw 里逐帧被调，loadMore 攒到几万根后每帧白扔几毫秒，
+ * 缩放长尾动画期间就是掉帧（2026-12-08 基准 `.workbuddy/tmp/2026-12-08-zoom/
+ * verify-draw-perf.mjs`：n=5 万时 2.28ms/帧 → 修复后 <0.01ms）。
+ */
+export function candleRange(candles: Bar[], from: number, to: number): Range | null {
+  const start = Math.max(0, Math.min(from, candles.length));
+  const end = Math.min(to, candles.length - 1);
+  if (start > end) return null;
+  let low = NaN;
+  let high = NaN;
+  for (let i = start; i <= end; i++) {
+    const c = candles[i];
+    if (!Number.isFinite(c.low) || !Number.isFinite(c.high)) continue;
+    if (Number.isNaN(low) || c.low < low) low = c.low;
+    if (Number.isNaN(high) || c.high > high) high = c.high;
+  }
+  return Number.isNaN(low) ? null : { low, high };
+}
+
 /** 主图纵向范围：影线 + 可见的叠加线，否则均线会顶穿画布。 */
 export function mainRange(series: ChartSeries, start: number, end: number): Range {
-  const wick = rangeOf(series.candles.map((c) => c.low), start, end);
-  const top = rangeOf(series.candles.map((c) => c.high), start, end);
+  const wick = candleRange(series.candles, start, end);
+  const top = candleRange(series.candles, start, end);
   const parts: Range[] = [];
   if (wick && top) parts.push({ low: wick.low, high: top.high });
   for (const line of series.overlayLines) {

@@ -200,10 +200,19 @@ interface Palette {
 }
 
 /** 颜色从 CSS 变量读，主题切换只需重画。 */
+/**
+ * 调色板按 `[data-theme]` 值缓存：draw 逐帧被调，旧实现每帧都走
+ * `getComputedStyle` + 12 次 `getPropertyValue`（缩放长尾动画期间就是持续的
+ * 每帧开销）。主题只在 App.tsx 写 `dataset.theme`，键变了才重算 ——
+ * 切主题必然先改属性再重渲染，缓存失效是完备的。
+ */
+let paletteCache: { key: string; palette: Palette } | null = null;
 function readPalette(): Palette {
+  const key = document.documentElement.dataset.theme ?? '';
+  if (paletteCache && paletteCache.key === key) return paletteCache.palette;
   const cs = getComputedStyle(document.documentElement);
   const v = (name: string) => cs.getPropertyValue(name).trim();
-  return {
+  const palette: Palette = {
     up: v('--up') || '#00a96e',
     down: v('--down') || '#e5384b',
     grid: v('--hairline') || '#2a2e34',
@@ -216,6 +225,8 @@ function readPalette(): Palette {
     line: v('--line-mark') || '#f0b90b',
     plain: v('--line-plain') || '#ecedef',
   };
+  paletteCache = { key, palette };
+  return palette;
 }
 
 function roleColor(role: LineRole, p: Palette): string {
@@ -828,7 +839,7 @@ export function KlineCanvas({
     // 相邻两根只剩不到 0.5px 缝，整排 K 线糊成一条连续色带（2026-11-21 用户）。
     // 它返回的宽度恒为奇数、左缘恒为整数：柱心正好压在 `round(x) + 0.5` 这一列，
     // 与下面 `vline` 的影线严格共线 —— 偶数宽 / 取整左缘的写法会差 1px（芯歪到实体一侧）。
-    const bodyRect = (x: number) => candleBodyRect(x, slot);
+    const bodyRect = (x: number) => candleBodyRect(x, slot, dpr);
     const dec = decimalsFor(ts);
     /** 价格读数（轴上的价签与划线价牌共用一套小数位）。 */
     const priceText = (price: number) =>
@@ -1653,7 +1664,7 @@ export function KlineCanvas({
      * 消耗（指数趋近，见 chartMath `ZOOM_EASE`）。普通鼠标一格攒下 ~11% 的倍率，
      * 60fps 下摊成 ~12 帧（~200ms），慢滚时相邻格的动画首尾相接、肉眼连续流动；
      * 连滚时每格继续往 pending 里累，动画一直接得上。
-     * 行程走完（残量 < 0.4%）就把残量一次应用到位、停表并立即落盘终态。
+     * 行程走完（残量 ≤1.2%，肉眼不可辨）就把残量一次应用到位、停表并立即落盘终态。
      * 步进数学抽在 chartMath `zoomAnimStep`（纯函数，校验脚本直跑同源逻辑）。
      */
     const stepZoomAnim = () => {
