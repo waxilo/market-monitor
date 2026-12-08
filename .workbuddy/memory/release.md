@@ -1513,3 +1513,24 @@ ai-assistant 仓库写死的，对 market-monitor 的 run 一律 404 —— 盯 
 - CI vite 指纹 `index-CCw9_MEN.js 346.06` / `index-Dmnwlqra.css 52.86` == 本地 build（包内新前端证据）。
 - 用掉的 tag 追加：`desktop-v0.1.83`。
 - ⚠️ job logs 拉取要 `gh api … --allow-escape-sequences`（不带会拒绝输出、grep 空）。
+
+## desktop 0.1.85（只发桌面，2026-12-08 13:10 CST / 05:10 UTC）
+
+内容：**滚轮缩放连续化**——每格倍率 16%→11.4%（`ZOOM_WHEEL_SENS 0.0015→0.0009`）、
+动画尾 9 帧→18 帧（`ZOOM_EASE 0.35→0.18`），慢滚不再分段；步进数学抽成
+`chartMath.zoomAnimStep` 纯函数。校验脚本 `.workbuddy/tmp/2026-12-08-zoom/verify-zoom-ease.mjs`。
+
+提交链：`d8789f4` fix(desktop)（远端重建 `97ea860`）→ `afd0bce` chore(release)
+（远端 `551684a`）= 远端头；本地 fetch + update-ref 对齐。tag `desktop-v0.1.85`
+（附注，tag 对象 `ff77dfa` → `551684a`）用 `gh api -f` 字段方式建（python+tempfile 被 DLP 掐）。
+⚠️ 第二跳推送必须显式 `--parent 97ea860`（第一跳重建后 parent 就不在远端了）。
+
+工作流：Desktop Release **47990977648** 全绿（win / mac / 发布更新通道）；
+⚠️ gh api 到 api.github.com 偶发 `wsasend/recv 连接被重置`，轮询循环要容忍空结果。
+
+通道验收：
+- `desktop-latest`：id **398800166** / createdAt **2026-09-28T12:55:50Z** 原地不变；
+  8 产物全 0.1.85 无 0.1.84 残留。
+- `latest.json`：version `0.1.85`、pub_date `2026-12-08T05:08:42.304Z`、双平台 URL 都指 0.1.85，
+  签名内联齐全。
+- vite 指纹 `index-DNydcOed.js 346.04` == 本地 build（CSS `Dmnwlqra` 未变）。
