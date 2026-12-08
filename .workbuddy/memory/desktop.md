@@ -1602,3 +1602,16 @@ key = kline 口径 + `|oi`，`OI_FRESH_MS = 10s`）。OI 是独立接口、不�
   打开 / 切配置 / 自动刷新 = freshMs WARM_FRESH_MS（60s，吃预热缓存）。开面板从 11.5s → 0.6s。
 - 周期集合无需扩：面板范围 = 周期条 × 目录，与预热天然同源。
 - 回归：`.workbuddy/tmp/verify-ma-warm.mjs`（对比冷/热出表耗时 + 手动刷新完成）。
+
+## 详情 Tab 总闸 + 右键取消选中 + 划线黄指针（2026-12-08，未发版 dev 验收中）
+- **主图详情牌改 Tab 总闸**：不按 Tab 一律不显示；按住 Tab 悬停真实蜡烛列读对应根、
+  否则读最新 K。2026-12-05 的「悬停即显示 / Tab 优先强制最新 K」两条口径**全部作废**。
+  判据唯一出处 = `chartLayout.readoutSource(tabHeld, cross, rs, re, n)` → `'hover'|'latest'|null`；
+  KlineCanvas 的 plateAnchor 按 source 二分支（hover 锚指针、latest 锚末根+最新价）。
+  **副图读数带不跟总闸、保持常驻**（用户拍板）。断言 `.workbuddy/tmp/2026-12-08-detail-tab/verify-readout-source.mjs`。
+- **右键 = 退一步**：`onContextMenu` 在挡浏览器菜单之外追加「取消选中」（与 Esc 同口径）；
+  画一半直线的右键撤销保留，两动作合并一次 draw。
+- **划线时指针变黄**：`CursorKind` 三形态 `''|'on-line'|'drawing'`；工具态（含直线预览期）
+  pointermove 一律 `drawing`；`applyCursor` 切 `.chart-canvas.is-drawing` 类；
+  theme.css 黄箭头位图（同默认箭头路径，fill `%23f7b90c`=--line-mark，热点 2 1）。
+  画完/Esc/右键收回工具即回默认箭头。
