@@ -30,8 +30,10 @@ import {
   timeLabelPlacements,
   toFraction,
   viewportAdjusted,
+  zoomAnimStep,
   zoomPriceView,
   zoomViewport,
+  ZOOM_WHEEL_SENS,
   type DragAxis,
   type PriceView,
   type Range,
@@ -1647,18 +1649,18 @@ export function KlineCanvas({
       });
 
     /**
-     * 滚轮缩放动画的逐帧步进：把 pending 里累计的目标倍率按**对数行程的 35%/帧**
-     * 消耗（指数趋近）。普通鼠标一格攒下 ~16% 的倍率，60fps 下摊成 2~3 帧，
-     * 肉眼是连续流动而不是跳变；连滚时每格继续往 pending 里累，动画一直接得上。
+     * 滚轮缩放动画的逐帧步进：把 pending 里累计的目标倍率按**对数行程的 18%/帧**
+     * 消耗（指数趋近，见 chartMath `ZOOM_EASE`）。普通鼠标一格攒下 ~11% 的倍率，
+     * 60fps 下摊成 ~12 帧（~200ms），慢滚时相邻格的动画首尾相接、肉眼连续流动；
+     * 连滚时每格继续往 pending 里累，动画一直接得上。
      * 行程走完（残量 < 0.4%）就把残量一次应用到位、停表并立即落盘终态。
+     * 步进数学抽在 chartMath `zoomAnimStep`（纯函数，校验脚本直跑同源逻辑）。
      */
-    const ZOOM_EASE = 0.35;
     const stepZoomAnim = () => {
       const a = zoomAnimRef.current;
       a.raf = 0;
       const n = modelRef.current.series.candles.length;
-      const logLeft = Math.log(a.pending);
-      const step = Math.abs(logLeft) < 0.004 ? a.pending : Math.exp(logLeft * ZOOM_EASE);
+      const step = zoomAnimStep(a.pending);
       if (a.axis === 'price') {
         priceRef.current = zoomPriceView(priceRef.current, step, currentBase());
       } else {
@@ -1693,7 +1695,7 @@ export function KlineCanvas({
       // 所以哪个轴有值用哪个，符号不变；Firefox 不换轴，走 deltaY 那一支。
       const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
       const a = zoomAnimRef.current;
-      a.pending = clampNum(a.pending * Math.exp(delta * 0.0015), 1 / 64, 64);
+      a.pending = clampNum(a.pending * Math.exp(delta * ZOOM_WHEEL_SENS), 1 / 64, 64);
       if (e.shiftKey) {
         a.axis = 'price';
       } else {

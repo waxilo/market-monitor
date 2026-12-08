@@ -437,6 +437,34 @@ export function zoomViewport(
   return clampViewport({ visibleBars: target, rightOffset }, barCount);
 }
 
+/* ── 滚轮缩放动画（2026-12-08 连续化重定参） ────────────────── */
+
+/**
+ * 滚轮一格（Windows 标准 delta=±120）折算的倍率系数。
+ * 旧值 0.0015 = 每格 ±16%，慢滚时一次一跳、肉眼明显分段；
+ * 降到 0.0009 = 每格 ±11.4%，单跳幅度减半，配合 [ZOOM_EASE] 拉长的动画尾把格与格接上。
+ */
+export const ZOOM_WHEEL_SENS = 0.0009;
+
+/**
+ * 缩放动画的对数行程**每帧消耗比例**：剩余行程按 `exp(log(remaining) * ease)` 指数趋近。
+ * 旧值 0.35 每格 9 帧就收尾（~150ms），慢滚（间隔 >150ms）时格与格之间出现静止段；
+ * 0.18 把单格行程摊成 ~12 帧（~200ms），5 格/秒的中速滚动动画恰好首尾相接。
+ */
+export const ZOOM_EASE = 0.18;
+
+/** 行程残量低于这个对数差就一步到位（肉眼不可辨的 <0.4% 倍率）。 */
+export const ZOOM_EASE_EPS = 0.004;
+
+/**
+ * 缩放动画的一帧步进（纯函数，供 [KlineCanvas] 的 rAF 循环与校验脚本共用）：
+ * 返回本帧应应用的倍率 —— 正常按对数行程的 ease 比例趋近；残量小于阈值时一次归一。
+ */
+export function zoomAnimStep(pending: number, ease: number = ZOOM_EASE): number {
+  const logLeft = Math.log(pending);
+  return Math.abs(logLeft) < ZOOM_EASE_EPS ? pending : Math.exp(logLeft * ease);
+}
+
 /** 归一化横坐标（0..1）反查蜡烛下标，结果夹回序列内。 */
 export function indexAt(v: Viewport, fraction: number, barCount: number): number {
   const [first, last] = plotRange(v, barCount);
