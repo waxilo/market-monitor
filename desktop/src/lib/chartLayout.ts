@@ -82,8 +82,9 @@ export interface ChartHeights {
 /**
  * 详情悬浮窗（K 线读数底板）的**落位规则**——唯一出处。
  *
- * 悬浮窗有两个入口（2026-12-05）：鼠标悬停在某根蜡烛列上、**按住 Tab**（锚在最新 K）。
- * 两条路共用同一套「右上为默认、贴边翻转、最后夹回绘图区」的手法，抽在这里免得长成两份。
+ * 悬浮窗只在**按住 Tab** 时出现（2026-12-08 改版，判据见 `readoutSource`）：
+ * 悬停在真实蜡烛列上读对应根、否则读最新 K。两条路共用同一套「右上为默认、贴边翻转、
+ * 最后夹回绘图区」的手法，抽在这里免得长成两份。
  *
  * - 默认落在锚点（指针 / 最新 K）**右上**：右 14 / 上 ~10px；
  * - 快出右缘整体翻到锚点左侧，快出顶缘翻到下方；
@@ -109,6 +110,34 @@ export function placeReadoutPlate(
   x = clamp(x, 2, Math.max(2, bounds.plotW - plateW - 2));
   y = clamp(y, bounds.top + 2, Math.max(bounds.top + 2, bounds.bottom - plateH - 2));
   return { x, y };
+}
+
+/**
+ * 主图详情牌**显示哪一根**的唯一判据（2026-12-08 用户改版）。
+ *
+ * 此前（2026-12-05）两个入口并行：悬停即显示对应根、按住 Tab 反而强制最新 K。
+ * 现在 **Tab 成了总闸**：不按 Tab 一律不显示；按住 Tab 时悬停在哪根真实蜡烛列上
+ * 就读哪根，没悬停（含悬停在右侧留白 / 未来槽——那里没有开高低收）读最新 K。
+ *
+ * 返回值是**信息来源**而不是下标：悬停源的锚点跟着指针走（x 取指针所在列、
+ * y 取指针位置），最新 K 源的锚点钉在末根槽位与最新价上 —— 两者落位不同，
+ * 调用方各画各的锚。`null` = 不显示（Tab 没按 / 序列还是空的）。
+ *
+ * `rs..re` 是可视槽位范围（与悬停竖线的展示范围同口径）：悬停列被平移出可视区
+ * 时不算「悬停」，退回最新 K。
+ */
+export type ReadoutSource = 'hover' | 'latest';
+
+export function readoutSource(
+  tabHeld: boolean,
+  cross: { index: number; onBar: boolean } | null,
+  rs: number,
+  re: number,
+  n: number,
+): ReadoutSource | null {
+  if (!tabHeld || n <= 0) return null;
+  if (cross && cross.onBar && cross.index >= rs && cross.index <= re) return 'hover';
+  return 'latest';
 }
 
 export function chartHeights(availH: number, subPaneCount: number): ChartHeights {

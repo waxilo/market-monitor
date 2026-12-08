@@ -55,6 +55,7 @@ import {
   AXIS_GUTTER,
   chartHeights,
   placeReadoutPlate,
+  readoutSource,
   READOUT_LINE,
   READOUT_PAD,
   SUB_READOUT_H,
@@ -314,23 +315,26 @@ function roundRect(
 }
 
 /**
- * 画布指针**只有两种形态**（2026-10-26 用户）：
- * `''` = 空心圆环（CSS 里 `.chart-canvas` 的默认指针）；
- * `'on-line'` = 四个直角拼成的十字（压在画线上 / 拖线时，见 theme.css 的 `.chart-canvas.is-on-line`）。
+ * 画布指针有**三种形态**（2026-12-08 用户）：
+ * `''` = 精致小箭头（CSS 里 `.chart-canvas` 的默认指针）；
+ * `'on-line'` = 抓取手（压在画线上 / 拖线时，见 theme.css 的 `.chart-canvas.is-on-line`）；
+ * `'drawing'` = **黄色箭头**（划线区举着工具画线时，见 `.chart-canvas.is-drawing`）——
+ * 同款箭头换选中黄填充，用户一眼分得清「现在落点是在画线」。
  * 复位小标、拖画布、拖线都不再切系统的 pointer / grabbing / move / ns-resize。
  */
-type CursorKind = '' | 'on-line';
+type CursorKind = '' | 'on-line' | 'drawing';
 
 /**
- * 画布指针的**唯一出口**：`on-line` 靠 CSS 类，其余走内联 `style.cursor`。
+ * 画布指针的唯一出口：`on-line` / `drawing` 靠 CSS 类，其余走内联 `style.cursor`。
  *
  * 位图 cursor 的 data URI 只待在 theme.css 里（TS 里再抄一份就会两份真相）；而 CSS 类有个
- * 反过来的坑：`endDrag` / `onLeave` 都会把内联样式重置成 `''`，**类若没摘掉**，那枚四角角标
- * 会借着这次重置重新冒出来、盖住本该出现的圆环。所以「切类」与「设样式」必须同一处做，
+ * 反过来的坑：`endDrag` / `onLeave` 都会把内联样式重置成 `''`，**类若没摘掉**，那枚抓取手
+ * 会借着这次重置重新冒出来、盖住本该出现的箭头。所以「切类」与「设样式」必须同一处做，
  * 谁都不许单独写 `canvas.style.cursor`。
  */
 function applyCursor(canvas: HTMLCanvasElement, kind: CursorKind) {
   canvas.classList.toggle('is-on-line', kind === 'on-line');
+  canvas.classList.toggle('is-drawing', kind === 'drawing');
   canvas.style.cursor = '';
 }
 
@@ -650,13 +654,11 @@ export function KlineCanvas({
     future: boolean;
   } | null>(null);
   /**
-   * **按住 Tab** 展示最新 K 详情（2026-12-05 用户）。
+   * **按住 Tab** 才显示主图详情（2026-12-08 用户改版；2026-12-05 首次引入 Tab）。
    *
-   * 此前最新 K 的详情也得把鼠标纵轴挪到那一列才看得到；现在按住 Tab 期间悬浮窗
-   * 常驻锚在最新 K 旁，松开即消失。三条口径（用户拍板）：
-   * · **Tab 优先**——按住期间不管鼠标悬在哪根上都读最新 K，松开恢复悬停逻辑；
-   * · 最新 K 被平移出可视区也**贴缘显示**（落位规则会把它夹回边界内侧）；
-   * · 不画十字竖线——Tab 只负责详情本身，画面不加线。
+   * 现在的口径：**Tab 是总闸**——不按一律不显示；按住期间悬停在哪根真实蜡烛列上
+   * 读哪根，没悬停（含未来槽 / 留白）读最新 K，最新 K 被平移出可视区也贴缘显示。
+   * 判据抽在 chartLayout.readoutSource（纯函数，有断言脚本覆盖）。
    *
    * 用 ref 不用 state：值变化只需要重画（draw 直调），不值得整树重渲染。
    * Tab 的默认行为是焦点漫游，图上按它必须 `preventDefault`；输入框里打字不受影响
@@ -1273,21 +1275,19 @@ export function KlineCanvas({
       }
     }
 
-    // ── 读数（详情悬浮窗，2026-12-05 二次改版）──
-    // 两个入口（同一块底板、同一套落位规则 `placeReadoutPlate`）：
-    // · **按住 Tab**：常驻锚在最新 K（Tab 优先——鼠标悬在别的 K 上也读最新 K）；
-    //   最新 K 被平移出可视区也贴缘显示（落位规则夹回边界内侧），不画十字竖线。
-    // · **悬停**：松开 Tab 时的老口径——指针落在一根真实蜡烛的列上才出，跟着指针走，
-    //   指针离开画布就消失；纵线落在未来槽 / 留白（没有 K 线）不展示（2026-12-05 用户）。
-    // 悬停列读那根（只认横坐标、纵坐标不参与，2026-11-03 口径不变）。
+    // ── 读数（详情悬浮窗，2026-12-08 三次改版）──
+    // **Tab 成了总闸**：不按 Tab 一律不显示；按住 Tab 时悬停在哪根真实蜡烛列上读哪根，
+    // 没悬停（含悬停在右侧留白 / 未来槽——那里没有开高低收）读最新 K。判据的唯一出处
+    // 是 chartLayout.readoutSource，落位规则仍是同一块底板的 placeReadoutPlate。
+    // 悬停源锚点跟着指针走（只认横坐标、纵坐标不参与，2026-11-03 口径），
+    // 最新 K 源锚点钉在末根槽位与最新价上——平移出可视区也贴缘显示（落位规则夹回）。
     // 底下垫一层 86% 纸色的圆角薄垫，压在蜡烛 / 布林线上也读得清 ——
-    // 无描边、无阴影，它是浮在图上的一块读数，不是卡片。副图读数（各副图左上角）不跟。
-    const tabShow = tabHeldRef.current;
-    const hoverShow =
-      !tabShow && !!cross && cross.onBar && cross.index >= rs && cross.index <= re;
+    // 无描边、无阴影，它是浮在图上的一块读数，不是卡片。副图读数（各副图左上角）
+    // **不跟这套总闸**：常驻显示（2026-12-08 用户拍板），始终读 idx。
+    const source = readoutSource(tabHeldRef.current, cross, rs, re, n);
     // K 线详情**一个数据一行**（2026-12-05 用户）：时间 / 开 / 高 / 低 / 收 / 较上根
     // 各占一行，不再挤成一长条 —— candleRowSegments 本来就一段一色，拆行后配色原样保留。
-    const idx = hoverShow && cross ? clampNum(cross.index, 0, n - 1) : n - 1;
+    const idx = source === 'hover' && cross ? clampNum(cross.index, 0, n - 1) : n - 1;
     const rows: TextSegment[][] = candleRowSegments(list[idx], list[idx - 1], dec, minutes, p).map(
       (seg) => [seg],
     );
@@ -1306,13 +1306,14 @@ export function KlineCanvas({
       plotW - (READOUT_X - padX) * 2,
     );
     const plateH = padY * 2 + READOUT_LINE * rows.length;
-    const plateAnchor = tabShow
-      ? // Tab 锚最新 K：x 取末根槽位（平移出可视区时由落位规则夹回边缘），
-        // y 取最新价——牌子大体悬在最新蜡烛 / 最新价虚线旁边
-        { x: xOf(n - 1), y: clampNum(lastY, mainTop, plotBottom) }
-      : hoverShow && cross
+    const plateAnchor =
+      source === 'hover' && cross
         ? { x: xOf(cross.index), y: clampNum(cross.y, mainTop, plotBottom) }
-        : null;
+        : source === 'latest'
+          ? // Tab 锚最新 K：x 取末根槽位（平移出可视区时由落位规则夹回边缘），
+            // y 取最新价——牌子大体悬在最新蜡烛 / 最新价虚线旁边
+            { x: xOf(n - 1), y: clampNum(lastY, mainTop, plotBottom) }
+          : null;
     if (plateAnchor) {
       const pos = placeReadoutPlate(plateAnchor.x, plateAnchor.y, plateW, plateH, {
         plotW,
@@ -1988,16 +1989,17 @@ export function KlineCanvas({
         const anchor = anchorAt(x, y, plotW);
         if (anchor) pendingRef.current = { a: pending.a, to: anchor };
       }
-      // 空闲态的指针形状只有两种（2026-10-26 用户）：
-      // · 压在任意一条画线上（**选没选中都一样**）→ 四个直角拼成的十字（`on-line`），
-      //   拖线过程中也保持这枚十字；
-      // · 其余（含复位小标、拖画布）一律空心圆环。
-      //
-      // 工具就位时**一律圆环**（2026-10-26 用户）：那两下是落点，系统十字的两根短线
-      // 正好压在环心那颗蜡烛上 —— 而落点最需要看清的就是那里。工具态也不再做画线命中，
-      // 因为 `onPointerDown` 里工具态直接短路掉了选线/拖线，`on-line`/`move` 只会骗人。
+      // 空闲态的指针形状有三种（2026-12-08 用户）：
+      // · 划线区举着工具（含直线画了一半的预览期）→ **黄色箭头**（is-drawing）：
+      //   落点即画线，一眼分得清；工具态不做画线命中 —— `onPointerDown` 里工具态
+      //   直接短路掉了选线/拖线，`on-line` 在这里只会骗人。
+      // · 非工具态压在任意一条画线上（**选没选中都一样**）→ 抓取手（`on-line`），
+      //   拖线过程中也保持这枚手掌；
+      // · 其余（含复位小标、拖画布）一律默认箭头。
       let cursor: CursorKind = '';
-      if (modelRef.current.tool === 'none' && !modelRef.current.linesLocked) {
+      if (modelRef.current.tool !== 'none') {
+        cursor = 'drawing';
+      } else if (!modelRef.current.linesLocked) {
         const { top, bottom } = mainBounds();
         if (x <= plotW && y >= top && y <= bottom) {
           // 直线的线身用**和按下同一套判据**（`findTrendBodyGrab`）：光标承诺的
@@ -2137,18 +2139,27 @@ export function KlineCanvas({
     };
 
     /**
-     * 右键 = **只挡掉浏览器自带菜单**（canvas 上的「另存为图片」没有意义），不再弹自定义菜单。
-     *
+     * 右键 = **退一步**（2026-12-08 用户）：挡掉浏览器自带菜单（canvas 上的「另存为图片」
+     * 没有意义），再按序撤销三件事 —— 与 Esc 完全同口径：
+     * · 画了一半的直线（待定的第一下 + 预览）；
+     * · **举着还没落笔的划线工具**（2026-12-08 用户实测点名：划线区选了线型、图上还没划，
+     *   右键就该把工具放回去）；
+     * · 已选中的那条线（水平线 / 直线）取消选中。
      * 划线的入口全在划线区（画什么线、改哪条线都由那里的按钮决定），所以画布这一侧
-     * 不需要知道"落点落在谁身上"。唯一的保留动作：画了一半的直线用右键撤销 ——
-     * 与 Esc 并行，符合"右键 = 退一步"的手感。
+     * 不需要知道"落点落在谁身上"。
      */
     const onContextMenu = (e: MouseEvent) => {
       e.preventDefault();
       if (pendingRef.current) {
         pendingRef.current = null;
-        draw();
       }
+      if (modelRef.current.tool !== 'none') {
+        modelRef.current.onDrawn();
+      }
+      if (modelRef.current.selection) {
+        modelRef.current.onSelect(null);
+      }
+      draw();
     };
 
     canvas.addEventListener('wheel', onWheel, { passive: false });
