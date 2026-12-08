@@ -1276,12 +1276,25 @@ fun KlineChart(
                         ?: trendSeed?.let(::anchorPx)
                         ?: Offset(geo.plotWidthPx / 2f, geo.mainTopPx + geo.mainHeightPx / 2f)
                     drawTrendCrosshair(crosshairPos, geo, palette)
-                    // 已落种子：预览线从种子连到准星（2026-10-27 起由绘制端按两者实时画，
-                    // 手势侧不再逐帧发草稿 —— 移动只调位置，轻点那一刻才发草稿并成交）
+                    // 已落种子：预览线 = **成品的样子**（2026-12-08 用户，与桌面端同口径）——
+                    // 过种子与准星的**无限直线**、向两边延长到主图边界（与落定线同一个
+                    // `clipLineToRect`），不再是种子→准星的线段（用户观感是「射线」，
+                    // 且落定那一刻线会突然向两边炸开，预览对不上成品）。移动只调位置，
+                    // 轻点那一刻才发草稿并成交。
                     trendSeed?.let { seed ->
                         val p1 = anchorPx(seed)
                         if (p1.x.isFinite() && p1.y.isFinite() && (crosshairPos - p1).getDistance() > 0.5f) {
-                            drawLine(palette.mark, p1, crosshairPos, 3f)
+                            val span = clipLineToRect(
+                                a = p1,
+                                b = crosshairPos,
+                                left = 0f,
+                                top = geo.mainTopPx,
+                                right = geo.plotWidthPx,
+                                bottom = geo.mainTopPx + geo.mainHeightPx,
+                            )
+                            if (span != null) {
+                                drawLine(palette.mark, span.first, span.second, 3f)
+                            }
                         }
                     }
                 }
