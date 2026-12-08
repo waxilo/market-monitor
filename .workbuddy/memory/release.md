@@ -1534,3 +1534,33 @@ ai-assistant 仓库写死的，对 market-monitor 的 run 一律 404 —— 盯 
 - `latest.json`：version `0.1.85`、pub_date `2026-12-08T05:08:42.304Z`、双平台 URL 都指 0.1.85，
   签名内联齐全。
 - vite 指纹 `index-DNydcOed.js 346.04` == 本地 build（CSS `Dmnwlqra` 未变）。
+
+## desktop 0.1.86 + android 0.9.90（双端同发，2026-12-08 15:05 CST / 07:05 UTC）
+
+内容：
+- desktop：**缩放掉帧修复**（`mainRange` 零分配直扫 / `readPalette` 按 theme 缓存 /
+  `ZOOM_EASE_EPS 0.004→0.012` 收口动画尾）+ **蜡烛形态塌缩点下移**
+  （`candleBodyRect` 改设备像素粒度、缝恒 ≥1 设备像素；125% 屏塌缩点 4→3.2px）。
+- android：**极值标改币安式短标**（28dp 短虚线 + 线尾灰字，`extremeTailX` 纯函数；
+  `extremePriceTag` / `PRICE_BADGE_PRIORITY_EXTREME` 整档删除）。
+
+提交链（API 链 5 跳，远端 head = `ee2c8b1`）：ec0e1b7 fix(desktop)→`999a215` / 31056a5
+chore(release)→`b565d40` / 1f4a35f fix(android)→`800033d` / 603cabf chore(release)→`c2fd45c`
+/ 0433aa0 docs(memory)→`ee2c8b1`。本地 fetch + update-ref 对齐。
+
+tags：`desktop-v0.1.86`（tag 对象 `aa4bf8b`）；Android ⚠️ **tag 格式是裸版本号 `0.9.90`**
+（release.yml 只匹配 `v*` / `[0-9]*`，`android-v*` 根本不触发）——先误建了
+`android-v0.9.90`，DELETE ref 后改建 `0.9.90`（tag 对象 `a08871f`）。
+
+工作流：Desktop Release **48006548629** 全绿（win/mac/发布更新通道）；
+Release **48006668122** 全绿（Build signed release APK and publish）。
+
+通道验收：
+- `desktop-latest`（id 398800166 原地不变）：8 产物全 0.1.86 无 0.1.85 残留；
+  `latest.json` version=0.1.86、pub_date=2026-12-08T07:03:58Z。
+- `android-latest`（id 398798258）：仅 `market-monitor-0.9.90.apk`（11.27MB）+ sha256，
+  无 0.9.89 残留。
+
+校验脚本（`.workbuddy/tmp/2026-12-08-zoom/`）：verify-zoom-ease / verify-draw-perf
+（需 `--import loader.mjs` 解析钩子）/ verify-candle-body；Android `ExtremeTailTest`
+5 用例 + 全量 testDebugUnitTest 绿。
