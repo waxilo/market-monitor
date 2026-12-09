@@ -1132,8 +1132,12 @@ export function KlineCanvas({
     // 竖线画在**真实蜡烛与未来槽**上：视窗右侧那段留白是「接下来还没走出来的槽」，
     // 光标停上去读的是外推出来的时间与光标价位（`future`，2026-12-02 用户「看不到预测的日期和点位」）。
     // 再往右越过绘图区（价格轴列上）就不画 —— 那里没有列，标出来的时间不属于任何位置。
+    // **划线工具态整套不画**（2026-12-09 用户）：线、价位标、日期标都是十字定位线的一部分，
+    // 划线时的定位由预览线 + 黄色箭头承担；crossRef 仍照常跟踪 —— 落点取价（shownPriceY）
+    // 读的是「屏上已经显示的十字光标」，这层内部依赖不受绘制开关影响。
     const cross = crossRef.current;
-    if (cross && cross.index >= rs && cross.index <= re) {
+    const crossHidden = modelRef.current.tool !== 'none';
+    if (cross && !crossHidden && cross.index >= rs && cross.index <= re) {
       const x = xOf(cross.index);
       ctx.globalAlpha = 0.9;
       ctx.strokeStyle = p.ink;
@@ -1221,7 +1225,7 @@ export function KlineCanvas({
       // 价签与线同色（涨绿 / 跌红），一眼对得上「这条虚线说的是这个数」
       drawBadge(priceText(last.close), lastY, lastColor, p.paper);
     }
-    if (cross && cross.index >= rs && cross.index <= re && cross.y <= mainBottom) {
+    if (cross && !crossHidden && cross.index >= rs && cross.index <= re && cross.y <= mainBottom) {
       const y = clampNum(cross.y, mainTop, mainBottom);
       const fraction = mh > 0 ? (y - mainTop) / mh : 0;
       const price = fromFraction(mainR, fraction);
@@ -1257,7 +1261,7 @@ export function KlineCanvas({
     // 真实槽读那根蜡烛的开盘时间；**未来槽**按周期外推（`timeAtIndex` 在末根之外恒按
     // `intervalMs` 延伸），文案加「预测」、底色换灰 —— 它说的不是已经走出来的行情。
     // 画在时间轴刻度之后 —— 压住同位的刻度文字。
-    if (cross && (cross.onBar || cross.future) && cross.index >= rs && cross.index <= re) {
+    if (cross && !crossHidden && (cross.onBar || cross.future) && cross.index >= rs && cross.index <= re) {
       const stamp = cross.future ? timeAtIndex(list, cross.index, ivMs) : list[cross.index]?.timestamp;
       if (stamp !== undefined && Number.isFinite(stamp)) {
         const text = cross.future
