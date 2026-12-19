@@ -19,6 +19,10 @@
 - **顶栏「数据源」按钮在**（`.toolbar` 里 status 之后）：点开 = `SourcePanel.tsx`，打开即**并行探测**全部
   候选、按延迟排序、点一行即切换并关窗。别当成「下拉菜单」——它是居中弹窗。
   ❗**用户要的是「去掉弹窗里的滚动条」，不是去掉入口**（2026-09-29 明确纠正过一次：先把整个入口删了，是理解错）。
+  ❗**0.1.89（2026-12-19）：网络代理开关从设置页「网络」分类挪到数据源弹窗标题栏**（`SourcePanel .src-net`，
+  跟随系统 / 强制直连两枚 `.set-seg`；设置页删掉 network 分类，只留 外观/快捷键/告警通知/更新）。
+  放标题栏是为**零正文高度**：正文 12 条候选卡在默认 1280×820 已贴上限（up-body 708/708，加一行就出滚动条）；
+  落盘 `mm.directConnection` + `set_direct_connection` 口径未动。
 - ❗**测速 5 秒不响应即判超时**（0.1.16，用户口径「数据源测速时 5 秒不响应就算超时」）：探测请求自带 5s
   时限 —— `sources.ts` 的 `PROBE_TIMEOUT_MS` 经 `httpRequest` 第四参传进宿主 `market_request` 的 `timeout_ms`
   （reqwest `RequestBuilder::timeout`，请求级覆盖）；浏览器回退走 `AbortSignal.timeout`，`TimeoutError`
