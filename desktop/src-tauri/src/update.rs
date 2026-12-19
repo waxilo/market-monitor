@@ -312,7 +312,7 @@ pub async fn check_update(app: AppHandle, mirror: String) -> Result<Option<Updat
         .endpoints(endpoints)
         .map_err(|e| format!("更新通道配置无效：{e}"))?
         .timeout(CHECK_TIMEOUT);
-    // 与行情请求同一口径：设置里选了强制直连，更新检查也不该再经系统代理
+    // 与行情请求同一口径：数据源弹窗里选了强制直连，更新检查也不该再经系统代理
     if crate::market::direct_connection() {
         builder = builder.no_proxy();
     }

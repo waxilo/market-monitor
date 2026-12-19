@@ -4,7 +4,7 @@
 //! `Access-Control-Allow-Origin`）。多数据源之后这条不成立：实测 Aster、币安合约、
 //! OKX、Bybit、Bitget、MEXC 的响应里都没有放行头，webview 的 fetch 一概读不到 ——
 //! 取数统一改走宿主侧 reqwest（与更新下载同一条 TLS 栈，`system-proxy` 跟随系统代理，
-//! 行为与浏览器一致；设置里也可改成强制直连），前端只拿回状态码与响应体。
+//! 行为与浏览器一致；数据源弹窗里也可改成强制直连），前端只拿回状态码与响应体。
 //!
 //! 这里刻意只做「发请求」：各家的 URL 构造与响应归一化在前端的 lib/dialects.ts
 //! （对应 App 的 data/remote/dialect），Rust 侧不感知任何盘口协议。

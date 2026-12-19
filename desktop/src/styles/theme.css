@@ -1847,6 +1847,18 @@ body {
 .up-body > .src-group:first-child {
   margin-top: 0;
 }
+/* 数据源弹窗标题栏里的网络代理开关：塞进头部，不占正文高度（正文 12 条候选卡已贴着弹窗上限） */
+.src-net {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-xs);
+  margin-left: var(--sp-sm);
+}
+.src-net-label {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
 /* 「自动选择接口」开关：原生 checkbox —— 它是**一个偏好**，不是一次动作，
    做成 chip 会跟下面那些「点一行就切源」的卡片混淆。勾选色借 accent，
    与指标栏里 chip.on 同一套「亮起来 = 开着」的语言。 */

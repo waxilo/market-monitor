@@ -13,6 +13,8 @@ import {
   type SpotEndpoint,
 } from '../lib/sources';
 import { isAutoSourceEnabled, setAutoSourceEnabled } from '../lib/autoSource';
+import { setDirectConnection } from '../lib/netPrefs';
+import { useDirectConnection } from '../hooks/useDirectConnection';
 
 interface RowState {
   probing: boolean;
@@ -38,6 +40,14 @@ const domainOf = (baseUrl: string) => baseUrl.replace('https://', '');
 export function SourcePanel({ onClose }: { onClose: () => void }) {
   const selectedUrl = useFuturesSourceUrl();
   const spotSource = useSpotSource();
+  /** 代理模式：false = 跟随系统（默认），true = 强制直连。 */
+  const direct = useDirectConnection();
+
+  function chooseDirect(next: boolean) {
+    if (next === direct) return;
+    void setDirectConnection(next);
+  }
+
   const [states, setStates] = useState<Record<string, RowState>>({});
   /** 现货两行的测速结果（键是 SpotSourceId）。 */
   const [spotStates, setSpotStates] = useState<Record<string, RowState>>({});
@@ -226,6 +236,32 @@ export function SourcePanel({ onClose }: { onClose: () => void }) {
       <section className="up-panel up-wide" onMouseDown={(e) => e.stopPropagation()}>
         <header className="up-head">
           <span className="overline">数据源</span>
+          <div
+            className="src-net"
+            title="网络代理：跟随系统 = 与浏览器一致，使用系统代理；强制直连 = 忽略系统代理（实时行情改用 REST 轮询，网页内 WebSocket 无法单独绕过系统代理）"
+          >
+            <span className="src-net-label">网络代理</span>
+            <div className="set-seg" role="radiogroup" aria-label="网络代理">
+              <button
+                type="button"
+                role="radio"
+                aria-checked={!direct}
+                className={!direct ? 'on' : ''}
+                onClick={() => chooseDirect(false)}
+              >
+                跟随系统
+              </button>
+              <button
+                type="button"
+                role="radio"
+                aria-checked={direct}
+                className={direct ? 'on' : ''}
+                onClick={() => chooseDirect(true)}
+              >
+                强制直连
+              </button>
+            </div>
+          </div>
           <span className="grow" />
           <button
             className="icon-btn"

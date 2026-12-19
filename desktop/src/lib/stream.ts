@@ -13,7 +13,7 @@
  * **为什么在 webview 里开而不是宿主侧**：WebSocket 不是 fetch，不受 CORS 约束；
  * WebView2 / WKWebView 自己跟随系统代理，省掉在 Rust 里手写 CONNECT 隧道与
  * 三平台代理探测。Rust 侧只在 REST 上把关（见 lib/http.ts）。
- * 代价是**没法单独绕过系统代理**：设置里选了强制直连就不开 WS（见 openBinanceStream）。
+ * 代价是**没法单独绕过系统代理**：数据源弹窗里选了强制直连就不开 WS（见 openBinanceStream）。
  *
  * 一条连接承载多个流（组合流 `/stream?streams=a/b`）：所有开着的 `@ticker` 合成一条，
  * 图表的 `@kline_<周期>` 另开一条。断线按指数退避重连；15 秒收不到任何帧就当作

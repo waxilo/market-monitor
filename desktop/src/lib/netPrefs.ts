@@ -40,7 +40,7 @@ export function ensureDirectConnectionApplied(): Promise<void> {
   return applied;
 }
 
-/** 设置页切换：先落盘再推宿主；随后各消费方收到 [DIRECT_CONNECTION_EVENT] 自行重排。 */
+/** 数据源弹窗切换：先落盘再推宿主；随后各消费方收到 [DIRECT_CONNECTION_EVENT] 自行重排。 */
 export function setDirectConnection(enabled: boolean): Promise<void> {
   localStorage.setItem(DIRECT_KEY, enabled ? '1' : '0');
   window.dispatchEvent(new Event(DIRECT_CONNECTION_EVENT));
