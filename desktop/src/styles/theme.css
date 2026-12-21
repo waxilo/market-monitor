@@ -132,6 +132,12 @@
   --slow: 420ms;
   --ease-standard: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
+
+  /* 全应用统一指针 = 图表上那枚优雅小箭头：
+     18px 白色填充 + 深色描边的经典箭头，白底 / 深底都看得清；`stroke-linejoin: round`
+     让拐角圆润一点。热点在笔尖（`2 1`），箭身往右下延伸 —— 与系统指针同构，
+     不会误读落点。`default` 是兜底：位图（SVG data URI）解码失败时退回系统箭头。 */
+  --cursor-arrow: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cpath d='M2 1 L2 14.5 L5.6 11.2 L8 16.5 L10.6 15.4 L8.2 10.2 L12.6 9.8 Z' fill='rgba(255,255,255,0.95)' stroke='rgba(50,54,60,0.9)' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") 2 1, default;
 }
 
 * {
@@ -154,6 +160,7 @@ body {
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
   overflow: hidden;
+  cursor: var(--cursor-arrow);
 }
 
 ::selection {
@@ -371,7 +378,7 @@ body {
   border-radius: 9px;
   font-size: 16px;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -426,7 +433,7 @@ body {
   border: 1px solid transparent;
   border-radius: 10px;
   color: var(--muted);
-  cursor: grab;
+  cursor: var(--cursor-arrow);
   user-select: none;
   transition:
     background var(--fast) var(--ease-standard),
@@ -513,7 +520,7 @@ body {
   color: var(--muted);
   font-size: 10px;
   line-height: 1;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   opacity: 0;
   transition:
     opacity var(--fast) var(--ease-standard),
@@ -604,7 +611,7 @@ body {
   border: 1px solid transparent;
   border-radius: var(--r-full);
   padding: 5px 11px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   white-space: nowrap;
   transition:
     background var(--fast) var(--ease-standard),
@@ -638,7 +645,7 @@ body {
   color: var(--muted);
   background: var(--wash);
   border-color: transparent;
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 .chip.selected:disabled {
   color: var(--muted);
@@ -676,7 +683,7 @@ body {
   align-items: center;
   justify-content: center;
   gap: 6px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -693,7 +700,7 @@ body {
 }
 .icon-btn:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 /* 只有一个图标的按钮：方形，不然文字按钮的左右内边距会把图标撑偏 */
 .icon-btn.icon-only {
@@ -714,7 +721,7 @@ body {
   display: block;
   white-space: pre;
   overflow: hidden;
-  cursor: text;
+  cursor: var(--cursor-arrow);
   user-select: none;
   -webkit-user-select: none;
   outline: none;
@@ -915,7 +922,7 @@ body {
   font-family: var(--mono);
   font-size: 11px;
   line-height: 1.4;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard);
@@ -941,7 +948,7 @@ body {
   min-height: 38px;
   padding: 0 8px;
   border-radius: 9px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition: background var(--fast) var(--ease-standard);
 }
 /* 高亮：键盘 ↑↓ 与鼠标悬停走同一个下标，所以两种操作的观感一致 */
@@ -1206,12 +1213,9 @@ body {
      底下的卡片透上来」：主图已经不画横向网格线（2026-12-03），画布上除了 K 线、
      均线和右缘价签之外就该是一整片白，底色不能跟着父容器换皮。 */
   background: var(--surface);
-  /* 指针 = **精致小箭头**（2026-12-05 用户）：不再用空心圆环（2026-10-23~12-04 的形态，
-     历史理由「十字挡蜡烛」见 git log）。白底 + 深描边的经典箭头，白底 / 深底都看得清；
-     `stroke-linejoin: round` 让拐角圆润一点，配 1px 描边算得上「精致」。
-     热点在笔尖（`2 1`），箭身往右下延伸 —— 与系统指针同构，不会误读落点。
-     `default` 是兜底：位图（SVG data URI）解码失败时退回系统箭头。 */
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18'%3E%3Cpath d='M2 1 L2 14.5 L5.6 11.2 L8 16.5 L10.6 15.4 L8.2 10.2 L12.6 9.8 Z' fill='rgba(255,255,255,0.95)' stroke='rgba(50,54,60,0.9)' stroke-width='1' stroke-linejoin='round'/%3E%3C/svg%3E") 2 1, default;
+  /* 指针 = 全局统一的小箭头（`--cursor-arrow`，见 :root）：不再用空心圆环
+     （2026-10-23~12-04 的形态，历史理由「十字挡蜡烛」见 git log）。 */
+  cursor: var(--cursor-arrow);
   touch-action: pan-y;
   user-select: none;
 }
@@ -1226,16 +1230,14 @@ body {
 }
 
 /* 压在一条**画线**上（直线线身 / 端点把手 / 水平线）以及拖线过程中的指针 =
-   **抓取手**（2026-12-05 用户）：张开的手掌，语义是「这条线能抓、能拖」——
-   与 TradingView 同一套手势语言。此前的「四角向内十字」（2026-10-26~12-04）退役。
-   ❗系统自带 `grab` 尺寸不可控（Windows 上偏大），改自绘 18px 位图：与默认小箭头
-   同比例。画法 = 羽化风手掌线条**描两遍**：先白色 4 单位（≈3px）当光晕打底，
-   再深色 2 单位（≈1.5px）收边 —— 白底上白光晕隐形、深底上白光晕显形，明暗主题
-   都看得清，且不用做可填充的闭合手掌路径。热点在掌心（`8 12`）。
+   **纤细四向移动箭头**（2026-12-21 用户）：手掌抓手「不好看且挡视线」，换成细线
+   移动十字 —— 语义是「这条线能抓、能拖」，线条只占中心约 11px，不盖蜡烛。
+   画法与全局小箭头同一套双描：先白色光晕打底，再深色细线收边，白底 / 深底都看得清。
+   热点在中心（`9 9`），兜底系统 `move`。
    拖动中不另切 `grabbing`（2026-10-26 定：拖线过程保持同一形态）。
-   类由 `KlineCanvas` 的 `applyCursor` 切；路径取自 Feather Icons「hand」（MIT）。 */
+   类由 `KlineCanvas` 的 `applyCursor` 切。 */
 .chart-canvas.is-on-line {
-  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 24 24' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='rgba(255,255,255,0.95)' stroke-width='4'%3E%3Cpath d='M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2'/%3E%3Cpath d='M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2'/%3E%3Cpath d='M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8'/%3E%3Cpath d='M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15'/%3E%3C/g%3E%3Cg stroke='rgba(50,54,60,0.9)' stroke-width='2'%3E%3Cpath d='M18 11V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2'/%3E%3Cpath d='M14 10V4a2 2 0 0 0-2-2a2 2 0 0 0-2 2v2'/%3E%3Cpath d='M10 10.5V6a2 2 0 0 0-2-2a2 2 0 0 0-2 2v8'/%3E%3Cpath d='M18 8a2 2 0 1 1 4 0v6a8 8 0 0 1-8 8h-2c-2.8 0-4.5-.86-5.99-2.34l-3.6-3.6a2 2 0 0 1 2.83-2.82L7 15'/%3E%3C/g%3E%3C/svg%3E") 8 12, grab;
+  cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='18' height='18' viewBox='0 0 18 18' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg stroke='rgba(255,255,255,0.95)' stroke-width='2.8'%3E%3Cpath d='M9 3.5L7.2 5.3M9 3.5L10.8 5.3M9 14.5L7.2 12.7M9 14.5L10.8 12.7M3.5 9L5.3 7.2M3.5 9L5.3 10.8M14.5 9L12.7 7.2M14.5 9L12.7 10.8M9 5V13M5 9H13'/%3E%3C/g%3E%3Cg stroke='rgba(50,54,60,0.9)' stroke-width='1.3'%3E%3Cpath d='M9 3.5L7.2 5.3M9 3.5L10.8 5.3M9 14.5L7.2 12.7M9 14.5L10.8 12.7M3.5 9L5.3 7.2M3.5 9L5.3 10.8M14.5 9L12.7 7.2M14.5 9L12.7 10.8M9 5V13M5 9H13'/%3E%3C/g%3E%3C/svg%3E") 9 9, move;
 }
 
 /* 加载遮罩（换标的 / 换周期 / 换数据源时，数据回来之前一直挂着）。
@@ -1252,7 +1254,7 @@ body {
   gap: var(--sp-xs);
   background: var(--scrim-chart);
   backdrop-filter: blur(2px);
-  cursor: default;
+  cursor: var(--cursor-arrow);
   animation: fade-in 160ms linear both;
 }
 .chart-loading-spin {
@@ -1318,7 +1320,7 @@ body {
   border-radius: var(--r-md);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
   overflow: hidden;
-  cursor: default;
+  cursor: var(--cursor-arrow);
   user-select: none;
 }
 /* 常态没有标题栏、也没有遮罩层：整块面板都是价格。隐藏走**右键的原生菜单**
@@ -1347,7 +1349,7 @@ body {
   color: var(--ink);
   font: inherit;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition: background var(--fast) var(--ease-standard);
 }
 /* 最后一行不再描线：下面就是面板自己的边框，两根线会叠成一条粗线 */
@@ -1388,7 +1390,7 @@ body {
   font-size: 12px;
   color: var(--muted);
   text-align: center;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
 }
 
 /* 断联遮罩：行情断了以后行里的数字**冻在原地**（轮询还在跑，只是全败），
@@ -1477,7 +1479,7 @@ body {
   font-size: 12px;
   line-height: 1;
   border-radius: 8px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -1510,11 +1512,11 @@ body {
 }
 .rz-north {
   top: 0;
-  cursor: ns-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-south {
   bottom: 0;
-  cursor: ns-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-west,
 .rz-east {
@@ -1524,11 +1526,11 @@ body {
 }
 .rz-west {
   left: 0;
-  cursor: ew-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-east {
   right: 0;
-  cursor: ew-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-northeast,
 .rz-northwest,
@@ -1540,22 +1542,22 @@ body {
 .rz-northwest {
   top: 0;
   left: 0;
-  cursor: nwse-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-southeast {
   bottom: 0;
   right: 0;
-  cursor: nwse-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-northeast {
   top: 0;
   right: 0;
-  cursor: nesw-resize;
+  cursor: var(--cursor-arrow);
 }
 .rz-southwest {
   bottom: 0;
   left: 0;
-  cursor: nesw-resize;
+  cursor: var(--cursor-arrow);
 }
 
 /* ── 更新 ─────────────────────────────────────────────── */
@@ -1661,7 +1663,7 @@ body {
   height: 34px;
   padding: 0 10px;
   min-width: 180px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     border-color var(--fast) var(--ease-standard),
@@ -1677,7 +1679,7 @@ body {
 }
 .up-select:disabled {
   color: var(--muted);
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 .up-hint {
   font-size: 12px;
@@ -1699,7 +1701,7 @@ body {
   border-radius: var(--r-sm);
   height: 32px;
   padding: 0 14px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     border-color var(--fast) var(--ease-standard),
@@ -1724,7 +1726,7 @@ body {
 }
 .up-btn:disabled {
   opacity: 0.5;
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 .up-error {
   font-size: 12px;
@@ -1812,7 +1814,7 @@ body {
   font-family: var(--mono);
   font-size: 12px;
   padding: 0;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   text-decoration: underline;
   text-underline-offset: 3px;
 }
@@ -1868,7 +1870,7 @@ body {
   gap: var(--sp-xs);
   font-size: 12px;
   color: var(--ink);
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   user-select: none;
 }
 /* 开关做成滑块：它是一枚「状态」而不是一次「动作」，滑块比勾选框更像偏好设置 */
@@ -1881,7 +1883,7 @@ body {
   flex: none;
   border-radius: var(--r-full);
   background: var(--wash-strong);
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--base) var(--ease-standard),
     box-shadow var(--fast) var(--ease-standard);
@@ -1930,7 +1932,7 @@ body {
   border: 1px solid var(--hairline);
   border-radius: 12px;
   background: var(--surface-2);
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     border-color var(--fast) var(--ease-standard),
@@ -2000,7 +2002,7 @@ body {
   font-size: 10px;
   padding: 1px 3px;
   border-radius: var(--r-xs);
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
 }
 .src-retry:hover {
   color: var(--ink);
@@ -2066,7 +2068,7 @@ body {
   grid-template-columns: 1fr 1fr;
   gap: 8px;
 }
-/* 整行都能拖：`cursor: grab` 是唯一的「可拖」暗示。
+/* 整行都能拖：指针统一为全局小箭头（与图表一致）。
    `user-select: none` + `touch-action: none` 在 `.drag-row` 里（三处列表共用），
    少了它们拖动会变成选文字 / 滚面板。 */
 .iv-row {
@@ -2077,7 +2079,7 @@ body {
   border: 1px solid var(--hairline);
   border-radius: 12px;
   background: var(--surface-2);
-  cursor: grab;
+  cursor: var(--cursor-arrow);
   transition:
     border-color var(--fast) var(--ease-standard),
     background var(--fast) var(--ease-standard),
@@ -2107,7 +2109,7 @@ body {
    ⚠️ 刻意**不加 scale** —— 缩放会把 transform 的基准点也挪走，
    而「把抓住的那一点钉在指针下」是按左上角算的，加了就会偏。 */
 .drag-row.dragging {
-  cursor: grabbing;
+  cursor: var(--cursor-arrow);
   border-color: rgba(247, 185, 12, 0.55);
   background: var(--surface);
   box-shadow: var(--shadow-2), 0 0 0 1px var(--accent-soft);
@@ -2126,7 +2128,7 @@ body {
 /* 原地留下的空位：虚线框标出「松手就落在这儿」。
    内容只藏不删 —— 行宽高不变，落点判定与挤动动效都不用为「少了一行」特判。 */
 .drag-row.slot {
-  cursor: grabbing;
+  cursor: var(--cursor-arrow);
   border-style: dashed;
   border-color: var(--accent);
   background: none;
@@ -2134,7 +2136,7 @@ body {
 .drag-row.slot > * {
   visibility: hidden;
 }
-/* 行里不需要「抓取把手」：整行都能拖（cursor: grab + title 已经说清），
+/* 行里不需要「抓取把手」：整行都能拖（title 已经说清），
    再画一个点阵反而让人以为只有那一小块能拖。 */
 .iv-row .iv-name {
   font-family: var(--mono);
@@ -2164,7 +2166,7 @@ body {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard);
@@ -2175,7 +2177,7 @@ body {
 }
 .iv-act:disabled {
   opacity: 0.3;
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 .iv-act.iv-add {
   height: 28px;
@@ -2215,7 +2217,7 @@ body {
   color: var(--muted);
   font-family: var(--mono);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -2255,7 +2257,7 @@ body {
   background: none;
   color: var(--muted);
   opacity: 0.7;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     opacity var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard);
@@ -2291,7 +2293,7 @@ body {
   color: var(--muted);
   font-family: var(--sans);
   font-size: 11px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
 }
 .ma-batch:hover {
   color: var(--ink);
@@ -2304,7 +2306,7 @@ body {
   padding: 0;
   border: 1px solid var(--hairline-strong);
   border-radius: 50%;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
 }
 .iv-row .ma-dot:hover {
   transform: scale(1.12);
@@ -2334,7 +2336,7 @@ body {
   padding: 0;
   border: 1px solid var(--hairline-strong);
   border-radius: 50%;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition: transform var(--fast) var(--ease-standard);
 }
 .ma-swatch:hover {
@@ -2398,7 +2400,7 @@ body {
   border-radius: var(--r-sm);
   background: none;
   color: var(--muted);
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -2458,7 +2460,7 @@ body {
   font-family: var(--sans);
   font-size: 13px;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -2564,7 +2566,7 @@ body {
   color: var(--muted);
   font-family: var(--sans);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -2693,7 +2695,7 @@ body {
   color: var(--muted);
   font-family: var(--sans);
   font-size: 12px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard),
@@ -2782,7 +2784,7 @@ body {
   font-family: var(--mono);
   font-size: 11px;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     color var(--fast) var(--ease-standard);
@@ -2808,7 +2810,7 @@ body {
   font-family: var(--mono);
   font-size: 11px;
   font-variant-numeric: tabular-nums;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     border-color var(--fast) var(--ease-standard);
@@ -2827,7 +2829,7 @@ body {
 }
 .ema-refresh:disabled {
   color: var(--muted);
-  cursor: default;
+  cursor: var(--cursor-arrow);
 }
 .ema-refresh:disabled::before {
   width: 8px;
@@ -3004,7 +3006,7 @@ body {
   font-size: 12px;
   font-weight: 600;
   white-space: nowrap;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
 }
 .ema-tab .num {
   font-family: var(--mono);
@@ -3096,7 +3098,7 @@ body {
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   text-align: left;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   user-select: none;
 }
 .ema-row:hover {
@@ -3295,7 +3297,7 @@ body {
   min-height: 80px;
   padding: 4px 8px 0;
   overflow: hidden;
-  cursor: crosshair;
+  cursor: var(--cursor-arrow);
 }
 .ema-shape-chart svg {
   display: block;
@@ -3378,7 +3380,7 @@ body {
   color: var(--ink);
   font-family: var(--mono);
   font-size: 11px;
-  cursor: pointer;
+  cursor: var(--cursor-arrow);
   transition:
     background var(--fast) var(--ease-standard),
     border-color var(--fast) var(--ease-standard);

@@ -317,7 +317,7 @@ function roundRect(
 /**
  * 画布指针有**三种形态**（2026-12-08 用户）：
  * `''` = 精致小箭头（CSS 里 `.chart-canvas` 的默认指针）；
- * `'on-line'` = 抓取手（压在画线上 / 拖线时，见 theme.css 的 `.chart-canvas.is-on-line`）；
+ * `'on-line'` = 四向移动箭头（压在画线上 / 拖线时，见 theme.css 的 `.chart-canvas.is-on-line`）；
  * `'drawing'` = **黄色箭头**（划线区举着工具画线时，见 `.chart-canvas.is-drawing`）——
  * 同款箭头换选中黄填充，用户一眼分得清「现在落点是在画线」。
  * 复位小标、拖画布、拖线都不再切系统的 pointer / grabbing / move / ns-resize。
@@ -328,7 +328,7 @@ type CursorKind = '' | 'on-line' | 'drawing';
  * 画布指针的唯一出口：`on-line` / `drawing` 靠 CSS 类，其余走内联 `style.cursor`。
  *
  * 位图 cursor 的 data URI 只待在 theme.css 里（TS 里再抄一份就会两份真相）；而 CSS 类有个
- * 反过来的坑：`endDrag` / `onLeave` 都会把内联样式重置成 `''`，**类若没摘掉**，那枚抓取手
+ * 反过来的坑：`endDrag` / `onLeave` 都会把内联样式重置成 `''`，**类若没摘掉**，那枚移动箭头
  * 会借着这次重置重新冒出来、盖住本该出现的箭头。所以「切类」与「设样式」必须同一处做，
  * 谁都不许单独写 `canvas.style.cursor`。
  */
@@ -1997,8 +1997,8 @@ export function KlineCanvas({
       // · 划线区举着工具（含直线画了一半的预览期）→ **黄色箭头**（is-drawing）：
       //   落点即画线，一眼分得清；工具态不做画线命中 —— `onPointerDown` 里工具态
       //   直接短路掉了选线/拖线，`on-line` 在这里只会骗人。
-      // · 非工具态压在任意一条画线上（**选没选中都一样**）→ 抓取手（`on-line`），
-      //   拖线过程中也保持这枚手掌；
+      // · 非工具态压在任意一条画线上（**选没选中都一样**）→ 四向移动箭头（`on-line`），
+      //   拖线过程中也保持这枚移动箭头；
       // · 其余（含复位小标、拖画布）一律默认箭头。
       let cursor: CursorKind = '';
       if (modelRef.current.tool !== 'none') {
