@@ -603,10 +603,8 @@ private fun FullscreenChart(
                     options = symbolOptions,
                     onSelect = onSwitchSymbol,
                 )
-                // 24h 涨跌幅紧跟标的名（2026-12-24 用户「涨幅移到左上角，标的后面一起展示」）
-                if (state.changePercent != null) {
-                    ChangeText(changePercent = state.changePercent, fontSize = 12.sp)
-                }
+                // 现价 + 24h 涨跌紧跟标的名（2026-12-24 用户：涨幅、价格都移到左上角标的后面）
+                SymbolQuote(state = state)
             },
             actions = {
                 // 「均线分析」从指标条搬到了这里（与竖屏顶栏同一处语义：右上角）。
@@ -695,9 +693,7 @@ private fun FullscreenChart(
                         onCrosshairIndexChange = { crosshairIndex = it },
                         // 与竖屏同位：图表顶部、读数带正上方的同一个容器
                         candleReadout = { CandleReadoutRow(state = state, index = crosshairIndex) },
-                        // 全屏专属：竖屏那块 42sp 的 Hero 在这里没有立足之地（横屏要留给图），
-                        // 现价改钉在读数带右端，字号与位置都受读数带约束
-                        lastPriceBoard = { LastPriceBoard(state = state) },
+                        // 现价与涨跌在左上角标的名后（见 leading 槽），图内不再挂现价牌
                         alertLines = alertLines,
                         drawLines = drawLines,
                         drawTool = drawTool,
@@ -1531,57 +1527,42 @@ private fun ClearAllGlyph(color: Color) {
 }
 
 /**
- * 全屏里的现价牌：读数带右端（右侧价格轴正上方）常驻的「现价」（涨跌已移到左上角标的名后）。
+ * 全屏左上角、标的名后面的「现价 + 24h 涨跌」：`BTCUSDT ▾ 48447.37 +2.33%`。
  *
- * 竖屏那块 42sp 的 Hero 是全 App 最大的现价展示，全屏横屏后整块让位给了图 ——
- * 此前全屏只剩右侧轴上 8sp 的价格签能读到现价。牌子与 Hero 同源
- * （ticker 最新价，[DetailUiState.price]），价位随涨跌着色，用的也是 Hero 那套色规。
- * 字号受读数带高度约束（46~58dp）只能收到 22sp；且不跟着十字光标走 ——
- * 按住长按时图该读的是那一根 K 线，现价是另一件事。
+ * 2026-12-24 用户先后把涨幅、现价从读数带右端的现价牌挪到这里（现价牌整档删除）：
+ * 「看的是谁、现在多少、涨了多少」一行读完，右上角留给图。
+ * 与 Hero 同源（ticker 最新价 [DetailUiState.price]），价位随涨跌着色；
+ * 不跟十字光标走 —— 长按读的是那一根 K 线，现价是另一件事。
+ * 字号 14sp：这一行 chip 只有 22dp 高，再大会把周期条撑高。
  */
 @Composable
-private fun LastPriceBoard(state: DetailUiState) {
+private fun SymbolQuote(state: DetailUiState) {
     if (state.price == PriceFormatter.NO_DATA) return
     val colors = MarketTheme.colors
     val priceColor by animateColorAsState(
         targetValue = colors.forChange(state.changePercent),
         animationSpec = tween(Motion.BaseMs),
-        label = "lastPriceBoardColor",
+        label = "symbolQuoteColor",
     )
-    Column(
-        horizontalAlignment = Alignment.End,
-        verticalArrangement = Arrangement.spacedBy(2.dp),
-    ) {
-        Row {
-            Text(
-                text = "现价",
-                modifier = Modifier.alignByBaseline(),
-                style = MaterialTheme.typography.labelSmall,
-                color = colors.muted,
-                maxLines = 1,
-            )
-            Spacer(Modifier.width(Spacing.Xxs))
-            Text(
-                text = state.price,
-                modifier = Modifier.alignByBaseline(),
-                style = LastPriceBoardPriceStyle,
-                color = priceColor,
-                maxLines = 1,
-            )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Text(
+            text = state.price,
+            style = SymbolQuotePriceStyle,
+            color = priceColor,
+            maxLines = 1,
+        )
+        if (state.changePercent != null) {
+            Spacer(Modifier.width(Spacing.Xs))
+            ChangeText(changePercent = state.changePercent, fontSize = 12.sp)
         }
-        // 涨跌幅不在这里：2026-12-24 起挪到左上角标的名后面（见 [FullscreenChart] 的 leading）
     }
 }
 
-/**
- * 现价牌的价格字：Hero 的缩水版，读数带只有 46~58dp 高，用 Hero 字号会压到蜡烛。
- * 行高压到 24sp —— 价格全是数字（无升部降部），24 的行盒足够，
- * 也把整个牌子（价格 + 涨跌）压在读数带里。
- */
-private val LastPriceBoardPriceStyle = HeroPriceStyle.copy(
-    fontSize = 22.sp,
-    lineHeight = 24.sp,
-    letterSpacing = (-0.8).sp,
+/** 标的名后的价格字：Hero 的缩水版，行高压到 16sp，不撑高周期条。 */
+private val SymbolQuotePriceStyle = HeroPriceStyle.copy(
+    fontSize = 14.sp,
+    lineHeight = 16.sp,
+    letterSpacing = (-0.3).sp,
 )
 
 /**
