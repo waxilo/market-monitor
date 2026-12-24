@@ -2854,7 +2854,6 @@ private fun PriceTag(
  * 右对齐到**画布右缘**（`geo.canvasRightPx`）而不是绘图区右缘：这一列是独立的一条，
  * 刻度与价签共用同一条右边线，读起来才是「一列数字」。
  */
-@Suppress("unused") // 由 AXIS_TICKS_VISIBLE 控制；保留实现是因为这个开关三起三落过三次
 @Composable
 private fun PriceAxisLabels(
     range: ValueRange,
@@ -2927,11 +2926,12 @@ private fun AxisLabel(
     val widthPx = remember(text, style, density) {
         measurer.measure(AnnotatedString(text), style, density = density).size.width.toFloat()
     }
-    val gutterPx = with(density) { AXIS_GUTTER_DP.dp.toPx() }
+    // 与价签文字右缘对齐：刻度 = 没有底色的价签，同样让出一份内边距
+    val insetPx = with(density) { (AXIS_GUTTER_DP + PRICE_BADGE_PAD_H_DP).dp.toPx() }
     Text(
         text = text,
         modifier = modifier.offset(
-            x = with(density) { (rightPx - gutterPx - widthPx).coerceAtLeast(0f).toDp() },
+            x = with(density) { (rightPx - insetPx - widthPx).coerceAtLeast(0f).toDp() },
             y = with(density) { (centerYPx - labelHeightPx / 2f).toDp() },
         ),
         style = style,
@@ -2946,7 +2946,6 @@ private fun AxisLabel(
  * 条数按这块副图的高度定（矮块 2 条、高块 3 条）：副图普遍矮，画满会糊；
  * 原先固定「首尾两条」，块一矮第二条就被 minGap 丢掉，只剩孤零零一个数字。
  */
-@Suppress("unused") // 与主图刻度同开关（AXIS_TICKS_VISIBLE）
 @Composable
 private fun SubAxisLabels(
     panes: List<SubPaneData>,
@@ -2963,7 +2962,8 @@ private fun SubAxisLabels(
         measurer.measure(AnnotatedString("0"), style, density = density).size.height.toFloat()
     }
     val minGapPx = labelHeightPx + with(density) { AXIS_LABEL_MIN_GAP_DP.dp.toPx() }
-    val gutterPx = with(density) { AXIS_GUTTER_DP.dp.toPx() }
+    // 与主图刻度、价签文字同一条右缘（见 [AxisLabel]）
+    val gutterPx = with(density) { (AXIS_GUTTER_DP + PRICE_BADGE_PAD_H_DP).dp.toPx() }
 
     panes.forEachIndexed { index, pane ->
         val range = ranges.getOrNull(index) ?: return@forEachIndexed
@@ -4229,17 +4229,10 @@ private const val READOUT_MAX_LINES = 1
 private val READOUT_FONT_SIZE = 9.sp
 
 /**
- * 右侧纵轴**刻度数字**的字号（2026-11-23 第三轮：9 → 10sp，用户「价格轴太窄了」—— 字太小同样读作窄）。
+ * 价格签（最新价 / 十字光标 / 极值 / 划线牌 / 划线备注 / 日期标）**与全部刻度**的字号。
  *
- * 2026-11-23 第四轮起**只归刻度**：价签字号独立成 [PRICE_TAG_FONT_SIZE]。
- * 两者曾经共用一个常量（「牌子的小字比列里的刻度还小，读起来像两张不同层级的贴纸」），
- * 但刻度现在整档关掉（[AXIS_TICKS_VISIBLE]），继续共用只会让「缩价签」顺手把刻度也缩掉，
- * 将来重新打开刻度又得二选一。分开之后各调各的，互不牵连。
- */
-private val AXIS_FONT_SIZE = 10.sp
-
-/**
- * 价格签（最新价 / 十字光标 / 极值 / 划线牌 / 划线备注 / 日期标）的字号。
+ * 2026-12-24 用户「纵轴刻度条的宽度字号要和价签一致」：刻度不再有独立字号（原 10sp 的
+ * `AXIS_FONT_SIZE` 已删），统一用这一档 —— 一列里两种字号读起来像两张不同层级的贴纸。
  *
  * 10 → 9sp（2026-11-23 第四轮用户「价格签太大了，缩小点」）：上一轮为了消除「细弱感」
  * 把牌子从 8sp 提到 10sp，同时把内边距一起加厚，结果整枚色块偏胖，右侧那一列跟着变宽、
@@ -4251,19 +4244,20 @@ private val PRICE_TAG_FONT_SIZE = 9.sp
 /**
  * 右侧价格列里**是否渲染刻度数字**（主图网格步长值 + 副图两端值）。
  *
- * 关（2026-11-23-4 用户「价格轴上不显示价格段」）。这一列从此只住价签：
- * 最新价 / 可见区间极值 / 十字光标 / 划线牌 —— 都是「指着哪就是哪」的读数。
+ * 开（2026-12-24 用户「app 端加上纵轴刻度条」）：主图 + 副图刻度一起上屏，
+ * 列宽自动把刻度文本算进去。
  *
- * 三起三落的历史，别再当意外：
+ * 反复开关的历史，别再当意外：
  * 1. 2026-11-22 用户「不显示纵轴价格间隔」⇒ 连 `PriceAxisLabels` / `AxisLabel` 一起删了；
  * 2. 2026-11-23 用户「把纵坐标价格区加回来」⇒ 刻度与价格列一起恢复；
- * 3. 2026-11-23 同日用户「价格轴上不显示价格段」⇒ 价格列留、刻度关。
+ * 3. 2026-11-23 同日用户「价格轴上不显示价格段」⇒ 价格列留、刻度关；
+ * 4. 2026-12-24 用户「加上纵轴刻度条」⇒ 再开（主图 + 副图）。
  *
  * 因此这次**不删函数**（[PriceAxisLabels] / [SubAxisLabels] 原样保留，只由本开关控制）：
  * 删了再加回的成本，远高于留一个布尔常量。打开它时列宽会自动把刻度文本算进去
  * （见 `rememberAxisColumnWidth` 里的 `widestAxis`），不需要改第二处。
  */
-private const val AXIS_TICKS_VISIBLE = false
+private const val AXIS_TICKS_VISIBLE = true
 
 /**
  * 刻度文字的小数位：**由步长决定**，与 tickSize 无关。
@@ -4278,26 +4272,17 @@ internal fun decimalsForStep(step: Double): Int {
 }
 
 /**
- * **刻度**文字样式（主图价格刻度、副图刻度、时间轴刻度）。
+ * **刻度**文字样式（主图价格刻度、副图刻度、时间轴刻度）= 价签样式，同一来源。
  *
- * 2026-11-23 第四轮起不再兼管价格签 —— 价签有自己的 [rememberPriceTagStyle]（9sp）。
- * 这里的 10sp 只在 [AXIS_TICKS_VISIBLE] 打开时才会真正上屏。
+ * 2026-12-24 起刻度与价签字号、行高完全一致（见 [PRICE_TAG_FONT_SIZE]）；
+ * 保留这个名字只为让调用点读得出「这是刻度」，不再有第二套参数。
  */
 @Composable
-private fun rememberAxisTextStyle(): TextStyle =
-    MaterialTheme.typography.labelSmall.copy(
-        fontSize = AXIS_FONT_SIZE,
-        lineHeight = 13.sp,
-        letterSpacing = 0.sp,
-    )
+private fun rememberAxisTextStyle(): TextStyle = rememberPriceTagStyle()
 
 /**
- * 价格标（最新价/十字光标/告警线/日期标）文字：**独立一档 [PRICE_TAG_FONT_SIZE]（9sp）**。
- *
- * 不再从 [rememberAxisTextStyle] `copy` 出来 —— 刻度（10sp）现在整档关掉，
- * 继续挂在它身上等于「价签的字号由一段根本不画的文字决定」（2026-11-23 第四轮拆开）。
- * 行高同步收到 11sp：色块的厚度 = 行高 + 上下内边距，字号缩了行高不缩，
- * 牌子还是原来那么厚，看着仍然「大」。
+ * 价格标（最新价/十字光标/告警线/日期标）与刻度文字：[PRICE_TAG_FONT_SIZE]（9sp）。
+ * 行高 11sp：色块的厚度 = 行高 + 上下内边距，字号缩了行高不缩，牌子看着仍然「大」。
  */
 @Composable
 private fun rememberPriceTagStyle(): TextStyle =
@@ -4318,9 +4303,9 @@ private const val AXIS_SAMPLE_TICKS_MAIN = 8
 /**
  * 价格列宽度的最终夹取。**纯函数**：不含任何 Compose 依赖，直接单测（见 `AxisColumnWidthTest`）。
  *
- * 取两类的较宽者：
- * - 价签（最新价 / 极值 / 划线牌）是**实心底块**，文字左右各多一个 [badgePadH]；
- * - 刻度数字是裸文字，但它可能比价签更长（步长小 ⇒ 小数位多）。
+ * 刻度与价签**同一种格子**（2026-12-24 用户「刻度条的宽度字号要和价签一致」）：
+ * 格宽 = 两者里最宽的文字 + 左右各一个 [badgePadH]。刻度只是没有底色的价签，
+ * 文字右缘与价签文字右缘对齐（都在 `canvasRight - gutter - padH`）。
  *
  * 最后加一个贴边留白 [gutter]（右缘对齐用），再夹进 `[minWidthPx, maxWidthPx]`。
  * 上限先跟下限取大，避免画布极窄时 `coerceIn` 抛 `IllegalArgumentException`。
@@ -4333,8 +4318,7 @@ internal fun axisColumnWidthPx(
     minWidthPx: Float,
     maxWidthPx: Float,
 ): Float {
-    val tagWidth = widestTagTextPx + badgePadH * 2f
-    val content = max(tagWidth, widestAxisTextPx) + gutter
+    val content = max(widestTagTextPx, widestAxisTextPx) + badgePadH * 2f + gutter
     return content.coerceIn(minWidthPx, maxWidthPx.coerceAtLeast(minWidthPx))
 }
 

@@ -274,7 +274,7 @@ fun AppNavHost(
                     DetailScreen(
                         symbolId = id,
                         onBack = leaveDetail,
-                        onCreateAlert = { navController.navigate(Routes.alertNew(id.market, id.symbol)) },
+                        onCreateAlert = { target -> navController.navigate(Routes.alertNew(target.market, target.symbol)) },
                         onEditRule = { navController.navigate(Routes.alertEdit(it)) },
                     )
                 }
@@ -297,7 +297,7 @@ fun AppNavHost(
                 DetailScreen(
                     symbolId = id,
                     onBack = leaveDetail,
-                    onCreateAlert = { navController.navigate(Routes.alertNew(id.market, id.symbol)) },
+                    onCreateAlert = { target -> navController.navigate(Routes.alertNew(target.market, target.symbol)) },
                     onEditRule = { navController.navigate(Routes.alertEdit(it)) },
                 )
             }

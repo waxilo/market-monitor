@@ -443,6 +443,10 @@ class DetailViewModel(
 
     val notice: StateFlow<String?> = noticeText.asStateFlow()
 
+    /** 本市场的自选列表（全屏标的下拉的候选，见 `symbolPickerOptions`）。 */
+    val watchlistIds: StateFlow<List<SymbolId>> = watchlist.watchlist(id.market)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
     /** 本标的的全部预警规则：铃铛弹层与图上告警线的数据源。 */
     val symbolRules: StateFlow<List<AlertRule>> = alerts.rules()
         .map { rows -> rows.filter { it.market == id.market && it.symbol == id.symbol } }

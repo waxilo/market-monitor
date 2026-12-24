@@ -41,12 +41,16 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.text.TextAutoSize
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.ArrowDropDown
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Notifications
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -56,6 +60,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -153,13 +158,61 @@ import kotlin.math.roundToInt
 fun DetailScreen(
     symbolId: SymbolId,
     onBack: () -> Unit,
+    /** 建预警：带上**当前**标的（全屏里可能已切到别的自选，不再是路由进来的那个）。 */
+    onCreateAlert: (SymbolId) -> Unit,
+    onEditRule: (Long) -> Unit,
+) {
+    /**
+     * 当前展示的标的。全屏下拉可在自选里原地切换（2026-12-24）：**不压导航栈**，
+     * 返回键直接回列表。存 storageKey 而不是 SymbolId：后者不在默认 Saver 支持面里，
+     * 而全屏会旋屏重建。以路由标的为 key：从外部重新导航进来时回到路由那个标的。
+     */
+    var currentKey by rememberSaveable(symbolId.storageKey) { mutableStateOf(symbolId.storageKey) }
+    val currentId = SymbolId.fromStorageKey(currentKey) ?: symbolId
+    /**
+     * 全屏开关与横屏控制挂在**切标的之外**：内容按标的整块重建（[key]），
+     * 放在里面的话每切一次都会退出全屏、方向闪一下竖屏。
+     */
+    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    FullscreenController(active = fullscreen)
+    key(currentId.storageKey) {
+        DetailContent(
+            symbolId = currentId,
+            fullscreen = fullscreen,
+            onFullscreenChange = { fullscreen = it },
+            onSwitchSymbol = { currentKey = it.storageKey },
+            onBack = onBack,
+            onCreateAlert = { onCreateAlert(currentId) },
+            onEditRule = onEditRule,
+        )
+    }
+}
+
+/** 全屏标的下拉的候选项：自选原序去重；当前标的不在自选时置顶，保证当前项始终可见。 */
+internal fun symbolPickerOptions(current: SymbolId, watchlist: List<SymbolId>): List<SymbolId> {
+    val distinct = watchlist.distinct()
+    return if (current in distinct) distinct else listOf(current) + distinct
+}
+
+/**
+ * 单个标的的详情内容。由 [DetailScreen] 按标的 `key` 包住：换标的 = 整块重建，
+ * 选中线、十字光标、面板开关等「属于这个标的」的过程态自然复位。
+ */
+@Composable
+private fun DetailContent(
+    symbolId: SymbolId,
+    fullscreen: Boolean,
+    onFullscreenChange: (Boolean) -> Unit,
+    onSwitchSymbol: (SymbolId) -> Unit,
+    onBack: () -> Unit,
     onCreateAlert: () -> Unit,
     onEditRule: (Long) -> Unit,
-    viewModel: DetailViewModel = appViewModel(key = "detail:${symbolId.storageKey}") {
-        DetailViewModel(it, symbolId)
-    },
 ) {
+    val viewModel: DetailViewModel = appViewModel(key = "detail:${symbolId.storageKey}") {
+        DetailViewModel(it, symbolId)
+    }
     val state by viewModel.state.collectAsStateWithLifecycle()
+    val watchlistIds by viewModel.watchlistIds.collectAsStateWithLifecycle()
     val sourceLabel by viewModel.sourceLabel.collectAsStateWithLifecycle()
     // 提到这一层是因为竖屏图与全屏图都要画告警线：线由预警规则派生，在哪个模式下看都该一致
     val alertLines by viewModel.alertLines.collectAsStateWithLifecycle()
@@ -178,11 +231,7 @@ fun DetailScreen(
         val draft = drawDraft?.toGuideLine(state.candles, state.interval)?.copy(dragging = true)
         if (draft == null) saved else saved.filterNot { it.id == draft.id } + draft
     }
-    /**
-     * 用 `rememberSaveable` 而不是普通 state：全屏要横屏，旋屏会让 Activity 重建，
-     * 普通 state 会连同「正在全屏」一起丢掉，用户看到的是自动退出全屏。
-     */
-    var fullscreen by rememberSaveable { mutableStateOf(false) }
+    // 全屏开关由 [DetailScreen] 持有（rememberSaveable，旋屏不丢；切标的不退出全屏）
     // 周期管理对话框：竖屏与全屏共用一个开关，挂在最外层免得两条分支各存一份
     var intervalManagerOpen by rememberSaveable { mutableStateOf(false) }
     // 均线周期管理对话框同理：入口在竖屏与全屏的指标条上各有一个「＋」
@@ -205,7 +254,6 @@ fun DetailScreen(
      */
     var crosshairIndex by remember { mutableStateOf<Int?>(null) }
 
-    FullscreenController(active = fullscreen)
     // 预警整页盖在详情页之上，系统返回键要先退这一层而不是整个详情页路由
     BackHandler(enabled = alertsPageOpen) { alertsPageOpen = false }
     // 面板开 = 取一轮 + 开始每分钟自动刷新；关 = 停掉定时器（静默刷新的定时器归 ViewModel 管）。
@@ -228,7 +276,9 @@ fun DetailScreen(
                 onManageIntervals = { intervalManagerOpen = true },
                 onManageMa = { maManagerOpen = true },
                 onOpenAnalysis = { analysisOpen = true },
-                onExit = { fullscreen = false },
+                symbolOptions = symbolPickerOptions(state.id, watchlistIds),
+                onSwitchSymbol = onSwitchSymbol,
+                onExit = { onFullscreenChange(false) },
             )
         } else {
             Column(
@@ -271,7 +321,7 @@ fun DetailScreen(
                     onToggleAlertLines = viewModel::toggleAlertLines,
                     onLoadMore = viewModel::loadMore,
                     onRetry = viewModel::refresh,
-                    onFullscreen = { fullscreen = true },
+                    onFullscreen = { onFullscreenChange(true) },
                     onCrosshairIndexChange = { crosshairIndex = it },
                     // 视角**本页一份**：初值取 ViewModel 当前值（全屏那份的调整也在里面），
                     // 变化交回去 —— 切周期、竖屏↔全屏都不重置；横向位置不落盘，
@@ -456,6 +506,9 @@ private fun FullscreenChart(
     onManageIntervals: () -> Unit,
     onManageMa: () -> Unit,
     onOpenAnalysis: () -> Unit,
+    /** 标的下拉的候选（见 [symbolPickerOptions]）。 */
+    symbolOptions: List<SymbolId>,
+    onSwitchSymbol: (SymbolId) -> Unit,
     onExit: () -> Unit,
 ) {
     val colors = MarketTheme.colors
@@ -543,6 +596,14 @@ private fun FullscreenChart(
             onSelect = viewModel::selectInterval,
             onManage = onManageIntervals,
             compact = true,
+            // 全屏没有顶栏，标的名放在这一行最左端（不随周期横滚），点开切自选里的其他标的
+            leading = {
+                SymbolPicker(
+                    current = state.id,
+                    options = symbolOptions,
+                    onSelect = onSwitchSymbol,
+                )
+            },
             actions = {
                 // 「均线分析」从指标条搬到了这里（与竖屏顶栏同一处语义：右上角）。
                 // 全屏没有顶栏，周期条这一行就是它的「右上角」；族在面板抬头里切。
@@ -1780,6 +1841,57 @@ private fun ChipRow(label: String, chips: @Composable RowScope.() -> Unit) {
 }
 
 /**
+ * 全屏左上角的标的名（如 `BTCUSDT ▾`）：点开下拉 = 当前市场的自选列表，当前项打勾。
+ * 选别的 = 原地切标的（不压导航栈，见 [DetailScreen]）。
+ */
+@Composable
+private fun SymbolPicker(
+    current: SymbolId,
+    options: List<SymbolId>,
+    onSelect: (SymbolId) -> Unit,
+) {
+    val colors = MarketTheme.colors
+    var open by remember { mutableStateOf(false) }
+    Box {
+        Row(
+            modifier = Modifier
+                .clip(Radius.xsShape)
+                .clickable { open = true }
+                .padding(horizontal = Spacing.Xxs, vertical = 2.dp)
+                .semantics { contentDescription = "切换标的，当前 ${current.symbol}" },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = current.symbol,
+                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                color = colors.ink,
+                maxLines = 1,
+            )
+            Icon(
+                imageVector = Icons.Default.ArrowDropDown,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = colors.muted,
+            )
+        }
+        DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
+            options.forEach { option ->
+                DropdownMenuItem(
+                    text = { Text(option.symbol, style = MaterialTheme.typography.labelMedium) },
+                    trailingIcon = {
+                        if (option == current) Icon(Icons.Default.Check, contentDescription = null)
+                    },
+                    onClick = {
+                        open = false
+                        if (option != current) onSelect(option)
+                    },
+                )
+            }
+        }
+    }
+}
+
+/**
  * 周期选择：横向可滚的方块标签。选中态用反色块，与图表区的指标条语言统一。
  * 行尾的「＋」打开周期管理对话框：自定义周期、删掉不看的、拖动排序。
  */
@@ -1795,6 +1907,8 @@ private fun IntervalSelector(
      * 周期 chips 在左侧横向滚动，actions 不参与滚动、始终常驻可见——退出入口不能被滚走。
      */
     actions: (@Composable RowScope.() -> Unit)? = null,
+    /** 仅 compact 模式生效：钉在这一行**左侧**的固定控件（全屏里的标的下拉），不随周期横滚。 */
+    leading: (@Composable RowScope.() -> Unit)? = null,
 ) {
     if (compact) {
         Row(
@@ -1806,6 +1920,7 @@ private fun IntervalSelector(
             horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            leading?.invoke(this)
             // 左侧：周期可横滚，占满剩余宽度
             Row(
                 modifier = Modifier

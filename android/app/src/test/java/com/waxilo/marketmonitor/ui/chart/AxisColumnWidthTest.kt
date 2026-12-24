@@ -35,7 +35,9 @@ class AxisColumnWidthTest {
     }
 
     @Test
-    fun `刻度比价签宽时按刻度算`() {
+    fun `刻度比价签宽时按刻度算 刻度与价签同宽口径也带两侧内边距`() {
+        // 2026-12-24 用户「刻度条的宽度字号要和价签一致」：刻度数字与价签数字右缘对齐，
+        // 列宽按「最宽文字 + 价签两侧内边距」算 —— 刻度格与价签格一样宽。
         val w = axisColumnWidthPx(
             widestTagTextPx = 40f,
             widestAxisTextPx = 120f,
@@ -44,7 +46,14 @@ class AxisColumnWidthTest {
             minWidthPx = minWidth,
             maxWidthPx = maxWidth,
         )
-        assertEquals(122f, w, 1e-4f)
+        assertEquals(129f, w, 1e-4f)
+    }
+
+    @Test
+    fun `刻度与价签文字等宽时 列宽与只有价签时一致`() {
+        val tagOnly = axisColumnWidthPx(80f, 0f, badgePadH, gutter, 0f, maxWidth)
+        val both = axisColumnWidthPx(80f, 80f, badgePadH, gutter, 0f, maxWidth)
+        assertEquals(tagOnly, both, 1e-4f)
     }
 
     @Test
@@ -195,6 +204,6 @@ class AxisColumnWidthTest {
             minWidthPx = 0f,
             maxWidthPx = 1920f * 0.35f,
         )
-        assertEquals(133.5f, w, 1e-3f)
+        assertEquals(130f + 9.6f * 2f + 3.5f, w, 1e-3f)
     }
 }
