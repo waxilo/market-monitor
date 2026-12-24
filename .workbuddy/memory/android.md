@@ -740,6 +740,7 @@ Align（`待对齐` → 点一下 → `已对齐 8hEMA50 到 82417.68`）/ Remov
 > 上限 `AXIS_LABEL_MAX_SHARE = 0.35f`；算宽一律用 `autoRange` 不用缩放后的量程，否则列宽逐帧抖）。
 > ⚠️ **2026-12-24（0.9.93）刻度再开**：`AXIS_TICKS_VISIBLE = true`，刻度字号/行高 = 价签（9sp/11sp，独立刻度字号已删），
 > 格宽 = 最宽文字 + 价签两侧内边距，刻度右缘与价签文字右缘对齐。
+> **0.9.95 起全屏现价牌（`lastPriceBoard` 槽 / `LastPriceBoard`）整档删除**，现价 + 涨跌 = `SymbolQuote`（14sp）放在周期条 leading、标的名后。
 > **0.9.94 起主图刻度小数位 = 价签位数**（`axisTickDecimals`，BTC `53000.00`；下方「小数位跟步长」作废）；全屏涨跌幅挪到左上角标的名后。同版全屏周期条左端加标的下拉（自选原地切换，见 `2026-12-24.md`）。
 > ② **主图/副图刻度数字整列关闭** —— `PriceAxisLabels` / `SubAxisLabels` 用 `AXIS_TICKS_VISIBLE = false`
 > 包着（函数体保留，用户 11-22 关 / 11-23 开 / 11-23 又关，来回三次，留开关比删了再补省事）。
