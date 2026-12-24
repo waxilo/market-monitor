@@ -3,6 +3,7 @@ package com.waxilo.marketmonitor.ui.chart
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import com.waxilo.marketmonitor.domain.format.PriceFormatter
 import kotlin.math.abs
 
 /**
@@ -65,5 +66,30 @@ class AxisDecimalsTest {
         val range = ValueRange(100.0, 100.0001)
         assertTrue(range.gridStep(5).isFinite())
         assertTrue(range.gridLines(5).isNotEmpty())
+    }
+
+    // 2026-12-24 用户「刻度和价格签的位数不一样」：主图刻度改用价签同一套位数（axisTickDecimals）
+
+    @Test
+    fun `BTC 整千步长 刻度与价签同为两位小数`() {
+        val tick = java.math.BigDecimal("0.1")
+        assertEquals(PriceFormatter.decimalsFor(tick), axisTickDecimals(tick, 1000.0))
+        assertEquals(2, axisTickDecimals(tick, 1000.0))
+    }
+
+    @Test
+    fun `低价币 tick 位数多 刻度跟价签走`() {
+        val tick = java.math.BigDecimal("0.000001")
+        assertEquals(PriceFormatter.decimalsFor(tick), axisTickDecimals(tick, 0.0001))
+    }
+
+    @Test
+    fun `步长比 tick 还细 取步长位数免得相邻刻度同值`() {
+        assertEquals(4, axisTickDecimals(java.math.BigDecimal("0.01"), 0.0005))
+    }
+
+    @Test
+    fun `没有 tickSize 时回落价签默认位数`() {
+        assertEquals(PriceFormatter.decimalsFor(null), axisTickDecimals(null, 1000.0))
     }
 }

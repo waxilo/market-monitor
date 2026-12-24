@@ -603,6 +603,10 @@ private fun FullscreenChart(
                     options = symbolOptions,
                     onSelect = onSwitchSymbol,
                 )
+                // 24h 涨跌幅紧跟标的名（2026-12-24 用户「涨幅移到左上角，标的后面一起展示」）
+                if (state.changePercent != null) {
+                    ChangeText(changePercent = state.changePercent, fontSize = 12.sp)
+                }
             },
             actions = {
                 // 「均线分析」从指标条搬到了这里（与竖屏顶栏同一处语义：右上角）。
@@ -1527,7 +1531,7 @@ private fun ClearAllGlyph(color: Color) {
 }
 
 /**
- * 全屏里的现价牌：读数带右端（右侧价格轴正上方）常驻的「现价 + 涨跌」。
+ * 全屏里的现价牌：读数带右端（右侧价格轴正上方）常驻的「现价」（涨跌已移到左上角标的名后）。
  *
  * 竖屏那块 42sp 的 Hero 是全 App 最大的现价展示，全屏横屏后整块让位给了图 ——
  * 此前全屏只剩右侧轴上 8sp 的价格签能读到现价。牌子与 Hero 同源
@@ -1565,7 +1569,7 @@ private fun LastPriceBoard(state: DetailUiState) {
                 maxLines = 1,
             )
         }
-        ChangeText(changePercent = state.changePercent, fontSize = 12.sp)
+        // 涨跌幅不在这里：2026-12-24 起挪到左上角标的名后面（见 [FullscreenChart] 的 leading）
     }
 }
 

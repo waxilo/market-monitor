@@ -1322,7 +1322,7 @@ fun KlineChart(
             // （2026-11-23 用户「价格轴宽度和价格签一样宽 + 价格轴上不显示价格段」）。
             // 列本身仍是「上下拖 = 缩放纵轴」的手势区（见 `onPriceAxis`），与是否画刻度无关。
             if (AXIS_TICKS_VISIBLE) {
-                PriceAxisLabels(mainRange, geo, density, Modifier.align(Alignment.TopStart))
+                PriceAxisLabels(mainRange, geo, density, tickSize, Modifier.align(Alignment.TopStart))
             }
             // ---- 右轴价格标：所有「这条线多少钱」的读数都在这一处落位 ----
             //
@@ -2859,6 +2859,7 @@ private fun PriceAxisLabels(
     range: ValueRange,
     geo: ChartGeo,
     density: Density,
+    tickSize: BigDecimal?,
     modifier: Modifier = Modifier,
 ) {
     val style = rememberAxisTextStyle()
@@ -2877,8 +2878,10 @@ private fun PriceAxisLabels(
     val tickCount = remember(geo.mainHeightPx, minGapPx) {
         (geo.mainHeightPx / minGapPx).toInt().coerceIn(2, 8)
     }
-    // 小数位跟着步长走：step ≥ 1 一律整数，刻度读起来才是「8000 / 9000」
-    val decimals = remember(range, tickCount) { decimalsForStep(range.gridStep(tickCount)) }
+    // 小数位与价签同源（2026-12-24 用户「刻度和价格签的位数不一样」），见 [axisTickDecimals]
+    val decimals = remember(range, tickCount, tickSize) {
+        axisTickDecimals(tickSize, range.gridStep(tickCount))
+    }
 
     var lastDrawnY = Float.NEGATIVE_INFINITY
     // 顶/底那条刻度贴着边界时**整条丢掉**，不夹进主图：
@@ -4272,6 +4275,16 @@ internal fun decimalsForStep(step: Double): Int {
 }
 
 /**
+ * 主图刻度的小数位：**与价签同位数**（`PriceFormatter.decimalsFor(tickSize)`，BTC ⇒ `53000.00`）。
+ *
+ * 2026-12-24 用户「纵坐标的刻度和价格签的位数不一样，价格签凸出来一块」：刻度按步长取整
+ * （`53000`）时比价签（`48447.37`）短一截，价签底块在一列里显得横着凸出。同位数后两者等宽、
+ * 右缘对齐，价签正好盖住一行刻度。步长比 tick 还细（极少见）时取步长的位数，免得相邻刻度显示成同一个数。
+ */
+internal fun axisTickDecimals(tickSize: BigDecimal?, step: Double): Int =
+    max(PriceFormatter.decimalsFor(tickSize), decimalsForStep(step))
+
+/**
  * **刻度**文字样式（主图价格刻度、副图刻度、时间轴刻度）= 价签样式，同一来源。
  *
  * 2026-12-24 起刻度与价签字号、行高完全一致（见 [PRICE_TAG_FONT_SIZE]）；
@@ -4359,10 +4372,10 @@ private fun rememberAxisColumnWidth(
         }
     }
     // 刻度样本：主图两端 + 每块副图两端，各自口径与住户一致
-    val axisTexts = remember(range, subRanges, subPanes) {
+    val axisTexts = remember(range, subRanges, subPanes, tickSize) {
         buildList {
             if (range != null && range.high.isFinite() && range.low.isFinite()) {
-                val decimals = decimalsForStep(range.gridStep(AXIS_SAMPLE_TICKS_MAIN))
+                val decimals = axisTickDecimals(tickSize, range.gridStep(AXIS_SAMPLE_TICKS_MAIN))
                 add(PriceFormatter.localeNumber(range.high, decimals))
                 add(PriceFormatter.localeNumber(range.low, decimals))
             }
