@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.BasicTextField
@@ -89,6 +90,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -623,6 +625,13 @@ private fun FullscreenChart(
         )
         Rule(inset = 0.dp)
         // 指标常驻：与竖屏一致，改 MA / BOLL 不必先展开浮层。副图全屏不画，选项也收掉。
+        // 提示挪到指标行右端空白处内联展示（2026-12-28）：不再浮在图底部压住蜡烛与画线。
+        val toolHint = fullscreenToolHint(
+            linesLocked = linesLocked,
+            drawTool = drawTool,
+            hasSelectedLine = selectedLine != null,
+            hasAnyLine = alertLines.isNotEmpty() || drawLines.isNotEmpty(),
+        )
         IndicatorBar(
             maVisible = state.isVisible(MaFamily.MA),
             emaVisible = state.isVisible(MaFamily.EMA),
@@ -635,6 +644,20 @@ private fun FullscreenChart(
             onToggleSubPane = viewModel::toggleSubPane,
             compact = true,
             showSubPanes = false,
+            trailing = toolHint?.let { hint ->
+                {
+                    Text(
+                        text = hint,
+                        modifier = Modifier
+                            .padding(end = Spacing.Sm)
+                            .widthIn(max = 420.dp),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = colors.muted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            },
         )
         Rule(inset = 0.dp)
         Row(modifier = Modifier.fillMaxWidth().weight(1f)) {
@@ -644,7 +667,7 @@ private fun FullscreenChart(
             when {
                 // 全屏里换周期也会经历「这一段序列还没到」：与竖屏同处理（空图 + 遮罩），
                 // 否则这个空窗里会报一句「没有取到 K 线」
-                state.loadingCandles && state.candles.isEmpty() -> ChartLoading(state)
+                state.loadingCandles && state.candles.isEmpty() -> ChartLoading(state, compactReadout = true)
 
                 state.candles.isEmpty() -> HintRow(
                     title = "没有取到 K 线",
@@ -692,7 +715,7 @@ private fun FullscreenChart(
                         onLoadMore = viewModel::loadMore,
                         onCrosshairIndexChange = { crosshairIndex = it },
                         // 与竖屏同位：图表顶部、读数带正上方的同一个容器
-                        candleReadout = { CandleReadoutRow(state = state, index = crosshairIndex) },
+                        candleReadout = { CandleReadoutRow(state = state, index = crosshairIndex, singleLine = true) },
                         // 现价与涨跌在左上角标的名后（见 leading 槽），图内不再挂现价牌
                         alertLines = alertLines,
                         drawLines = drawLines,
@@ -722,61 +745,13 @@ private fun FullscreenChart(
                         // 图表是选中态的唯一持有者（它决定这一笔手势是拖动还是平移），
                         // 这里只是**跟着它**摆 UI。
                         onSelectionChange = { selectedLine = it },
+                        compactReadout = true,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
             }
 
-            // 指标改动走顶部常驻条，图上不再有浮层——浮层无论压顶部还是底部都要吃掉一截图。
-            // 底部提示按当前工具给一句：几个工具的落笔方式不一样，混在一句里等于没说。
-            //
-            // ⚠️ 文案必须**短到一行放得下**（2026-10-12 修）：这里是 maxLines=1，
-            // 而原先 TREND 那句 88 字，在 640dp 宽的横屏上被父容器裁掉了一半 ——
-            // 被裁的正是「删除怎么用」那半句，用户于是只看到怎么画。删减原则：
-            // **怎么删 > 怎么画 > 题外话**；删除的口径 2026-10-24 起变成「选中后看右侧竖栏」，
-            // 所以 NONE 那一档先说选中（选中之后删除就在眼前了）。
-            val toolHint = when {
-                // 锁定态不摆常驻提示：那条「锁了」的话由点竖栏里置灰按钮时的提示负责说
-                // （notifyLinesLocked）。
-                linesLocked -> null
-                // 解锁但没选工具：这一档的交互是「先点一下选中、再按住拖」，不说一句
-                // 用户根本猜不到（2026-10-24 从「长按」改成两拍，旧习惯会往长按上试）。
-                // **图上一根线都没有时不说**：没有可动的东西，横幅只会白占一条。
-                drawTool == DrawTool.NONE ->
-                    when {
-                        // 已经选中一条：这时该说的是「竖栏已经变成编辑栏了」，否则用户
-                        // 还在照着「点线选中」那句反复点同一条线。
-                        selectedLine != null -> "右侧可以给这条线写备注或删掉它 · 点空白退出"
-                        alertLines.isEmpty() && drawLines.isEmpty() -> null
-                        else -> "点线选中再按住拖动 · 点空白取消 · 选中后右侧可备注/删除"
-                    }
-                drawTool == DrawTool.ALERT ->
-                    "上下拖动放告警线 · 涨跌都提醒 · 落一根即收起"
-                drawTool == DrawTool.HORIZONTAL ->
-                    // 「按住可改价位」已删（2026-10-14）：工具下不再抓旧线，改价归解锁态直接拖
-                    "拖动放水平线 · 落一根即自动收起"
-                else ->
-                    "拖动准星调整位置，点一下定第一点 · 再拖到终点点一下连成线（太近=撤销）"
-            }
-            toolHint?.let { hint ->
-                Text(
-                    text = hint,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .padding(bottom = Spacing.Lg)
-                        // padding 写在 clip/background 之前：它把父容器的可用宽度收窄一道，
-                        // 于是文字真的会换行，而不是撑破父容器被裁掉
-                        .padding(horizontal = Spacing.Md)
-                        .clip(Radius.fullShape)
-                        .background(colors.washStrong)
-                        .padding(horizontal = Spacing.Md, vertical = Spacing.Xxs),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = colors.muted,
-                    textAlign = TextAlign.Center,
-                    // 兜底：万一以后有人把文案写长了，宁可换两行，也不要被裁掉半句
-                    maxLines = 2,
-                )
-            }
+            // 划线/选中提示已挪到上方指标行右端内联展示，图上不再浮任何常驻提示。
 
             // 提示浮在底部：顶部是指标读数带与最新蜡烛，浮层压上去代价最大
             AnimatedBanner(
@@ -1899,31 +1874,31 @@ private fun IntervalSelector(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                // 垂直留白收到 4dp：横屏只有 540dp 高，周期 + 指标两条窄带若照竖屏的 12dp 走，
-                // 这两行就要吃掉 92dp（≈17% 屏高）。chip 本体仍是 22dp，点击区不受影响。
-                .padding(horizontal = Spacing.Gutter, vertical = Spacing.Xxs),
+                // 垂直留白收到 2dp（2026-12-28 从 4dp 再收）：横屏只有 360~400dp 高，
+                // 周期 + 指标两条窄带每省一点都是主图的高度。chip 本体仍是 22dp。
+                .padding(horizontal = Spacing.Gutter, vertical = 2.dp),
             horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             leading?.invoke(this)
             // 左侧：周期可横滚，占满剩余宽度
             Row(
-                modifier = Modifier
+                    modifier = Modifier
                     .weight(1f)
                     .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
-                verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
+                    verticalAlignment = Alignment.CenterVertically,
             ) {
-                InlineLabel(text = "周期")
-                options.forEach { option ->
-                    FilterChip(
-                        text = option.label,
-                        selected = option == selected,
-                        onClick = { onSelect(option) },
-                        compact = true,
-                    )
-                }
-                FilterChip(text = "＋", selected = false, onClick = onManage, compact = true)
+                    InlineLabel(text = "周期")
+                    options.forEach { option ->
+                        FilterChip(
+                            text = option.label,
+                            selected = option == selected,
+                            onClick = { onSelect(option) },
+                            compact = true,
+                        )
+                    }
+                    FilterChip(text = "＋", selected = false, onClick = onManage, compact = true)
             }
             // 右侧：固定动作区（不随周期滚动）
             actions?.invoke(this)
@@ -1936,10 +1911,10 @@ private fun IntervalSelector(
     ChipRow(label = "周期") {
         options.forEach { option ->
             FilterChip(
-                text = option.label,
-                selected = option == selected,
-                onClick = { onSelect(option) },
-                compact = true,
+                    text = option.label,
+                    selected = option == selected,
+                    onClick = { onSelect(option) },
+                    compact = true,
             )
         }
         FilterChip(text = "＋", selected = false, onClick = onManage, compact = true)
@@ -1960,7 +1935,7 @@ private fun IntervalSelector(
  * 水平起点与左内边距都不在这里挂：读数带容器已经给了左起点与行间隔。
  */
 @Composable
-private fun CandleReadoutRow(state: DetailUiState, index: Int?) {
+private fun CandleReadoutRow(state: DetailUiState, index: Int?, singleLine: Boolean = false) {
     val colors = MarketTheme.colors
     val tip = remember(state.candles, index, state.interval, state.tickSize) {
         ChartModel.tooltip(state.candles, index ?: state.candles.lastIndex, state.interval, state.tickSize)
@@ -1971,6 +1946,22 @@ private fun CandleReadoutRow(state: DetailUiState, index: Int?) {
         lineHeight = 11.sp,
         letterSpacing = 0.sp,
     )
+    if (singleLine) {
+        // 横屏全屏：七项一行铺开（9sp 单行约 13dp 高），把省下的纵向高度还给主图蜡烛
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.Sm),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            ReadoutCell("时间", tip.time, style = style)
+            ReadoutCell("开", tip.open, style = style)
+            ReadoutCell("高", tip.high, style = style)
+            ReadoutCell("低", tip.low, style = style)
+            ReadoutCell("收", tip.close, valueColor = changeColor, style = style)
+            ReadoutCell(null, tip.changeText, valueColor = changeColor, style = style)
+            ReadoutCell("量", tip.volume, style = style)
+        }
+        return
+    }
     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Xs)) {
         // 较上根 +x.xx%：前缀已在文案里，不再挂标签
         ReadoutStack {
@@ -2004,10 +1995,10 @@ private fun ReadoutCell(label: String?, value: String, valueColor: Color? = null
     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Xxs)) {
         if (label != null) {
             Text(
-                text = label,
-                style = style,
-                color = colors.muted,
-                maxLines = 1,
+                    text = label,
+                    style = style,
+                    color = colors.muted,
+                    maxLines = 1,
             )
         }
         Text(
@@ -2055,71 +2046,71 @@ private fun ChartArea(
             state.loadingCandles && state.candles.isEmpty() -> ChartLoading(state)
 
             state.candles.isEmpty() -> {
-                HintRow(
-                    title = "没有取到 K 线",
-                    subtitle = state.error ?: "换个周期或重新加载试试",
-                    actionLabel = "重新加载 →",
-                    onAction = onRetry,
-                    modifier = Modifier.align(Alignment.Center),
-                )
+                    HintRow(
+                        title = "没有取到 K 线",
+                        subtitle = state.error ?: "换个周期或重新加载试试",
+                        actionLabel = "重新加载 →",
+                        onAction = onRetry,
+                        modifier = Modifier.align(Alignment.Center),
+                    )
             }
 
             else -> {
-                // 自研 Compose 画布而非 WebView：不依赖系统 WebView 与 GL 合成，
-                // 模拟器/低端机上同样能画出来，也少一套 HTML/JS 资源要维护。
-                // 「本族藏着」= 等效于这一族一条都没配（与全屏同一口径）
-                val visibleMa = state.visiblePeriods(MaFamily.MA)
-                val visibleEma = state.visiblePeriods(MaFamily.EMA)
-                val series = remember(
-                    state.candles,
-                    visibleMa,
-                    state.maColors,
-                    visibleEma,
-                    state.emaColors,
-                    state.showBoll,
-                    state.subPanes,
-                    state.openInterest,
-                ) {
-                    ChartModel.build(
-                        candles = state.candles,
-                        maPeriods = visibleMa,
-                        showBoll = state.showBoll,
-                        subPanes = state.subPanes,
-                        openInterest = state.openInterest,
-                        maColors = state.maColors,
-                        emaPeriods = visibleEma,
-                        emaColors = state.emaColors,
+                    // 自研 Compose 画布而非 WebView：不依赖系统 WebView 与 GL 合成，
+                    // 模拟器/低端机上同样能画出来，也少一套 HTML/JS 资源要维护。
+                    // 「本族藏着」= 等效于这一族一条都没配（与全屏同一口径）
+                    val visibleMa = state.visiblePeriods(MaFamily.MA)
+                    val visibleEma = state.visiblePeriods(MaFamily.EMA)
+                    val series = remember(
+                        state.candles,
+                        visibleMa,
+                        state.maColors,
+                        visibleEma,
+                        state.emaColors,
+                        state.showBoll,
+                        state.subPanes,
+                        state.openInterest,
+                    ) {
+                        ChartModel.build(
+                            candles = state.candles,
+                            maPeriods = visibleMa,
+                            showBoll = state.showBoll,
+                            subPanes = state.subPanes,
+                            openInterest = state.openInterest,
+                            maColors = state.maColors,
+                            emaPeriods = visibleEma,
+                            emaColors = state.emaColors,
+                        )
+                    }
+                    KlineChart(
+                        series = series,
+                        interval = state.interval,
+                        tickSize = state.tickSize,
+                        symbolKey = state.id.storageKey,
+                        initialView = initialView,
+                        onViewChange = onViewChange,
+                        onLoadMore = onLoadMore,
+                        onCrosshairIndexChange = onCrosshairIndexChange,
+                        candleReadout = candleReadout,
+                        // 只画不能拖：竖屏没有划线模式，调整预警走全屏
+                        alertLines = alertLines,
+                        // 视觉画线是持久化的，竖屏同样显示（改/删仍在全屏竖栏里做）
+                        drawLines = drawLines,
+                        alertLinesVisible = alertLinesVisible,
+                        onToggleAlertLines = onToggleAlertLines,
+                        cornerAction = ChartCornerAction(
+                            description = "全屏看图",
+                            content = { FullscreenGlyph() },
+                            onClick = onFullscreen,
+                        ),
                     )
-                }
-                KlineChart(
-                    series = series,
-                    interval = state.interval,
-                    tickSize = state.tickSize,
-                    symbolKey = state.id.storageKey,
-                    initialView = initialView,
-                    onViewChange = onViewChange,
-                    onLoadMore = onLoadMore,
-                    onCrosshairIndexChange = onCrosshairIndexChange,
-                    candleReadout = candleReadout,
-                    // 只画不能拖：竖屏没有划线模式，调整预警走全屏
-                    alertLines = alertLines,
-                    // 视觉画线是持久化的，竖屏同样显示（改/删仍在全屏竖栏里做）
-                    drawLines = drawLines,
-                    alertLinesVisible = alertLinesVisible,
-                    onToggleAlertLines = onToggleAlertLines,
-                    cornerAction = ChartCornerAction(
-                        description = "全屏看图",
-                        content = { FullscreenGlyph() },
-                        onClick = onFullscreen,
-                    ),
-                )
             }
         }
         if (state.loadingMore) {
             CircularProgressIndicator(
-                modifier = Modifier.align(Alignment.Center).size(24.dp),
-                strokeWidth = 2.dp,
-                color = colors.muted,
+                    modifier = Modifier.align(Alignment.Center).size(24.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.muted,
             )
         }
     }
@@ -2134,25 +2125,26 @@ private fun ChartArea(
  * （正中的转圈），不至于让人以为这张空图就是全部。
  */
 @Composable
-private fun ChartLoading(state: DetailUiState) {
+private fun ChartLoading(state: DetailUiState, compactReadout: Boolean = false) {
     val colors = MarketTheme.colors
     Box(Modifier.fillMaxSize()) {
         ChartSkeleton(
             subCount = state.subPaneCount,
             readoutLines = state.mainReadoutLines,
             modifier = Modifier.fillMaxSize(),
+            compactReadout = compactReadout,
         )
         Box(
             modifier = Modifier
-                .fillMaxSize()
-                // 半透明而不是实底：骨架的网格要透出来，否则就退回「白底转圈」了
-                .background(colors.paper.copy(alpha = 0.5f)),
+                    .fillMaxSize()
+                    // 半透明而不是实底：骨架的网格要透出来，否则就退回「白底转圈」了
+                    .background(colors.paper.copy(alpha = 0.5f)),
             contentAlignment = Alignment.Center,
         ) {
             CircularProgressIndicator(
-                modifier = Modifier.size(28.dp),
-                strokeWidth = 2.dp,
-                color = colors.muted,
+                    modifier = Modifier.size(28.dp),
+                    strokeWidth = 2.dp,
+                    color = colors.muted,
             )
         }
     }
@@ -2202,6 +2194,8 @@ private fun IndicatorBar(
      * 留着能点却不生效的开关只会让人以为坏了。竖屏照常两组都出。
      */
     showSubPanes: Boolean = true,
+    /** 仅 compact 分支生效：钉在指标行右端、不随 chip 横滚的尾部内容（全屏划线提示文案）。 */
+    trailing: (@Composable () -> Unit)? = null,
 ) {
     /**
      * 一枚 chip 一族，**不按档位数置灰**。
@@ -2224,38 +2218,45 @@ private fun IndicatorBar(
 
     if (compact) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                // 与 [IntervalSelector] 的 compact 分支同一套收紧后的留白（见那里的说明）
-                .padding(horizontal = Spacing.Gutter, vertical = Spacing.Xxs),
-            horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            InlineLabel(text = "指标")
-            FamilyChip(MaFamily.MA, maVisible, isCompact = true)
-            FamilyChip(MaFamily.EMA, emaVisible, isCompact = true)
-            FilterChip(text = "BOLL", selected = showBoll, onClick = onToggleBoll, compact = true)
-            FilterChip(text = "＋", selected = false, onClick = onManageMa, compact = true)
-            if (showSubPanes) {
-                Box(
-                    modifier = Modifier
-                        .padding(horizontal = Spacing.Xxs)
-                        .width(1.dp)
-                        .height(14.dp)
-                        .background(MarketTheme.colors.hairline),
-                )
-                InlineLabel(text = "副图")
-                SubPaneKind.entries.forEach { kind ->
-                    FilterChip(
-                        text = kind.label,
-                        selected = kind in subPanes,
-                        greyed = kind == SubPaneKind.OI && !oiSupported,
-                        onClick = { onToggleSubPane(kind) },
-                        compact = true,
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .horizontalScroll(rememberScrollState())
+                    // 与 [IntervalSelector] 的 compact 分支同一套收紧后的留白（见那里的说明）
+                    .padding(horizontal = Spacing.Gutter, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                InlineLabel(text = "指标")
+                FamilyChip(MaFamily.MA, maVisible, isCompact = true)
+                FamilyChip(MaFamily.EMA, emaVisible, isCompact = true)
+                FilterChip(text = "BOLL", selected = showBoll, onClick = onToggleBoll, compact = true)
+                FilterChip(text = "＋", selected = false, onClick = onManageMa, compact = true)
+                if (showSubPanes) {
+                    Box(
+                        modifier = Modifier
+                            .padding(horizontal = Spacing.Xxs)
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(MarketTheme.colors.hairline),
                     )
+                    InlineLabel(text = "副图")
+                    SubPaneKind.entries.forEach { kind ->
+                        FilterChip(
+                            text = kind.label,
+                            selected = kind in subPanes,
+                            greyed = kind == SubPaneKind.OI && !oiSupported,
+                            onClick = { onToggleSubPane(kind) },
+                            compact = true,
+                        )
+                    }
                 }
             }
+            // 指标 chip 占左侧固定一小段（可横滚），右端剩下的宽度留给全屏提示文案
+            trailing?.invoke()
         }
         return
     }

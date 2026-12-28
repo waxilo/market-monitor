@@ -529,6 +529,12 @@ fun KlineChart(
      * [CANDLE_READOUT_BAND_DP] 从绘图区顶部让出，不会压到蜡烛。
      */
     candleReadout: (@Composable () -> Unit)? = null,
+    /**
+     * 全屏横屏紧凑读数带（2026-12-28）：[candleReadout] 小条按单行高度预留（[COMPACT_CANDLE_READOUT_BAND_DP]），
+     * 且指标族一行都没开时**不再白留 `readoutBandHeight(0)` 的 18dp 空行**。
+     * 默认 `false`（竖屏）沿用原公式，竖屏布局一像素不动。
+     */
+    compactReadout: Boolean = false,
 ) {
     val density = LocalDensity.current
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -626,7 +632,7 @@ fun KlineChart(
      */
     val mainReadoutLines = remember(series) { series.mainReadoutLineCount() }
     // 小条与读数带同容器：它的高度也计进读数带，绘图区整体下移
-    val readoutHeightDp = chartReadoutBandDp(mainReadoutLines, candleReadout != null)
+    val readoutHeightDp = chartReadoutBandDp(mainReadoutLines, candleReadout != null, compactReadout)
     /**
      * 有数据的区间（**夹在 `0..barCount-1` 内**），只用于「算量程」——
      * 右侧留白那段没有数据，参与算量程会把价格区间拉歪。
@@ -1429,13 +1435,13 @@ fun KlineChart(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = readoutStart, top = Spacing.Xxs)
+                    .padding(start = readoutStart, top = if (compactReadout) 2.dp else Spacing.Xxs)
                     .widthIn(max = mainReadoutWidth),
             ) {
                 // K 线详情小条排在读数带正上方：同一个容器、同一个左起点，
                 // 上下两叠数字天然是「这一根 K 线 / 这些指标」的对读关系
                 if (candleReadout != null) {
-                    Box(modifier = Modifier.padding(bottom = Spacing.Xxs)) { candleReadout() }
+                    Box(modifier = Modifier.padding(bottom = if (compactReadout) 2.dp else Spacing.Xxs)) { candleReadout() }
                 }
                 mainGroups.forEach { group ->
                     IndicatorReadout(segments = group, palette = palette)
@@ -1542,6 +1548,7 @@ fun ChartSkeleton(
     subCount: Int,
     readoutLines: Int,
     modifier: Modifier = Modifier,
+    compactReadout: Boolean = false,
 ) {
     val density = LocalDensity.current
     val scheme = MaterialTheme.colorScheme
@@ -1558,7 +1565,7 @@ fun ChartSkeleton(
     )
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     // 与真实图用同一个读数带高度，否则网格与分隔线会差一行
-    val readoutHeightDp = chartReadoutBandDp(readoutLines, hasCandleReadout = true)
+    val readoutHeightDp = chartReadoutBandDp(readoutLines, hasCandleReadout = true, compactReadout)
     val geo = remember(canvasSize, density, subCount, readoutHeightDp) {
         ChartGeo.of(canvasSize, density, subCount, readoutHeightDp)
     }
@@ -1589,9 +1596,21 @@ private val SKELETON_RANGE = ValueRange(0.0, 1.0)
  * 真实图（[KlineChart]）与骨架图（[ChartSkeleton]）**必须用同一个公式**：
  * 两边各算各的，读数带就差一截，数据到的瞬间整张图会往下跳一格。
  */
-private fun chartReadoutBandDp(readoutLines: Int, hasCandleReadout: Boolean): Float =
-    ChartGeo.readoutBandHeight(readoutLines) +
-        if (hasCandleReadout) CANDLE_READOUT_BAND_DP else 0f
+internal const val COMPACT_CANDLE_READOUT_BAND_DP = 20f
+
+internal fun chartReadoutBandDp(
+    readoutLines: Int,
+    hasCandleReadout: Boolean,
+    compactReadout: Boolean = false,
+): Float =
+    if (compactReadout) {
+        // 全屏横屏：无指标行时绝不白留空行；有小条时按单行 20dp 预留，指标每族一行 12dp
+        (if (hasCandleReadout) COMPACT_CANDLE_READOUT_BAND_DP else 0f) +
+            ChartGeo.READOUT_LINE_DP * readoutLines.coerceAtLeast(0)
+    } else {
+        ChartGeo.readoutBandHeight(readoutLines) +
+            if (hasCandleReadout) CANDLE_READOUT_BAND_DP else 0f
+    }
 
 /**
  * 底右角显隐开关的统一外壳：半透明圆底 + 语义描述，两枚按钮同高同底。
@@ -2616,6 +2635,8 @@ private data class LineBadge(
     val showBadge: Boolean = false,
     /** 这一条是不是**当前选中**的线：选中时牌子随线转黄（与图上同一套三档色）。 */
     val selected: Boolean = false,
+    /** 这一条是不是**正在按住拖动**的线：拖动中临时亮右缘价位牌（松手回落到 showBadge）。 */
+    val dragging: Boolean = false,
 )
 
 /**
@@ -2660,6 +2681,7 @@ private fun BoxScope.LineBadges(
                     showBadge = it.showBadge,
                     selected = selected is LineRef.Alert && selected.ruleId != null &&
                         selected.ruleId == it.ruleId,
+                    dragging = it.dragging,
                 ),
             )
         }
@@ -2672,6 +2694,7 @@ private fun BoxScope.LineBadges(
                         note = it.note,
                         showBadge = it.showBadge,
                         selected = selected is LineRef.Guide && selected.lineId == it.id,
+                        dragging = it.dragging,
                     ),
                 )
             }
@@ -2681,9 +2704,9 @@ private fun BoxScope.LineBadges(
         if (!entry.price.isFinite()) continue
         val y = geo.yOf(range.toFraction(entry.price), geo.mainTopPx, geo.mainHeightPx)
         if (y !in geo.mainTopPx..(geo.mainTopPx + geo.mainHeightPx)) continue
-        // 价位牌可以按条关掉（均线分析落的线默认就是关的）：关的是**这块牌子**，
-        // 线本身与左端备注照旧 —— 见 [LineBadge.showBadge]。
-        if (entry.showBadge) {
+        // 平时按条 showBadge 显隐；但拖动中或选中中临时亮黄底牌，按住拖线能直接读到价位。
+        val highlighted = entry.selected || entry.dragging
+        if (lineBadgeShouldShow(entry.showBadge, highlighted)) {
             val text = PriceFormatter.localeNumber(entry.price, decimals)
             val textSize = remember(text, style, density) {
                 measurer.measure(AnnotatedString(text), style, density = density).size
@@ -2714,7 +2737,7 @@ private fun BoxScope.LineBadges(
                         // 牌底跟线走（选中黄 / 告警红 / 普通中性）：价签与线上不同色，
                         // 「这行数字说的是哪一条」就得靠 y 反推，读起来慢半拍。
                         when {
-                            entry.selected -> colors.accent
+                            highlighted -> colors.accent
                             entry.alert -> colors.down
                             else -> colors.ink
                         },
@@ -2722,7 +2745,7 @@ private fun BoxScope.LineBadges(
                     .padding(horizontal = with(density) { padH.toDp() }, vertical = with(density) { padV.toDp() }),
                 style = style,
                 // 黄底配 onAccent 深字；红底与中性底（ink）配 paper 纸色字 —— 都是反差最大的组合
-                color = if (entry.selected) colors.onAccent else colors.paper,
+                color = if (highlighted) colors.onAccent else colors.paper,
                 maxLines = 1,
             )
         }
