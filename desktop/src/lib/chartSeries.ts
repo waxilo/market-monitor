@@ -2,8 +2,25 @@
 
 import type { Bar, OpenInterestSeries } from './api';
 import type { OpenInterestPoint } from './dialects';
-import { formatCompact, NO_DATA } from './format';
-import { boll, ema, kdj, macd, rsi, sma } from './indicators';
+import { formatCompact, formatLocaleNumber } from './format';
+import {
+  boll,
+  bollAt,
+  ema,
+  emaNext,
+  kdj,
+  kdjNext,
+  macd,
+  macdNext,
+  macdStateAt,
+  rsi,
+  rsiNext,
+  rsiStateAt,
+  sma,
+  smaAt,
+  type MacdState,
+  type RsiState,
+} from './indicators';
 import { padded, rangeOf, type Range } from './chartMath';
 
 /** 线条配色只给语义角色，具体颜色由绘制层解析。
@@ -214,11 +231,7 @@ export const BOLL_PERIOD = 20;
 export const BOLL_MULTIPLIER = 2;
 
 function localeNumber(value: number | undefined, decimals: number): string {
-  if (value === undefined || Number.isNaN(value)) return NO_DATA;
-  return value.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
+  return formatLocaleNumber(value, decimals);
 }
 
 /**
@@ -245,65 +258,152 @@ export function alignOpenInterest(
   return values;
 }
 
-function buildSubPane(
-  candles: Bar[],
-  closes: number[],
-  kind: SubPaneKind,
-  oi: OpenInterestSeries | null,
-): SubPaneData | null {
+/** 副图的计算结果（数值数组与递推状态），装配成带 `readoutAt` 闭包的 `SubPaneData` 由 assembleSubPane 完成。 */
+interface PaneCompute {
+  kind: SubPaneKind;
+  lines: ChartLine[];
+  bars?: number[];
+  fromZero?: boolean;
+  fixedRange?: Range;
+  title: string;
+  macdState?: MacdState | null;
+  rsiState?: RsiState | null;
+}
+
+/** 二分找最后一个 `time <= t` 的点值（找不到返回 NaN），供 OI 末根增量取值。 */
+function oiPointValueAt(points: readonly OpenInterestPoint[], t: number): number {
+  let lo = 0;
+  let hi = points.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (points[mid].time <= t) {
+      found = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return found >= 0 ? points[found].value : NaN;
+}
+
+function assembleSubPane(candles: Bar[], cp: PaneCompute): SubPaneData {
+  const { kind, lines, bars, title } = cp;
   switch (kind) {
-    case 'VOLUME': {
-      const volumes = candles.map((c) => c.volume);
+    case 'VOLUME':
       return {
         kind,
-        title: '成交量',
+        title,
         lines: [],
-        bars: volumes,
+        bars,
         fromZero: true,
         readoutAt: (i) => [
           { text: `成交量: ${formatCompact(candles[i]?.volume)}`, role: 'LABEL' },
         ],
       };
-    }
     case 'MACD': {
-      const [fast, slow, signalPeriod] = MACD_PARAMS;
-      const m = macd(closes, fast, slow, signalPeriod);
-      const title = `MACD(${fast},${slow},${signalPeriod})`;
+      const dif = lines[0].values;
+      const signal = lines[1].values;
+      const hist = bars ?? [];
       return {
         kind,
         title,
-        lines: [
-          { label: 'DIF', role: 'PRIMARY', values: m.dif },
-          { label: 'DEA', role: 'SECONDARY', values: m.signal },
-        ],
-        bars: m.histogram,
+        lines,
+        bars,
         readoutAt: (i, decimals) => {
-          const hist = m.histogram[i];
+          const h = hist[i];
           return [
             { text: title, role: 'LABEL' },
-            { text: `DIF: ${localeNumber(m.dif[i], decimals)}`, role: 'PRIMARY' },
-            { text: `DEA: ${localeNumber(m.signal[i], decimals)}`, role: 'SECONDARY' },
+            { text: `DIF: ${localeNumber(dif[i], decimals)}`, role: 'PRIMARY' },
+            { text: `DEA: ${localeNumber(signal[i], decimals)}`, role: 'SECONDARY' },
             {
-              text: `MACD: ${localeNumber(hist, decimals)}`,
-              role: hist !== undefined && !Number.isNaN(hist) && hist < 0 ? 'DOWN' : 'UP',
+              text: `MACD: ${localeNumber(h, decimals)}`,
+              role: h !== undefined && !Number.isNaN(h) && h < 0 ? 'DOWN' : 'UP',
             },
           ];
         },
       };
     }
     case 'RSI': {
-      const values = rsi(closes, RSI_PERIOD);
+      const values = lines[0].values;
       return {
         kind,
-        title: `RSI(${RSI_PERIOD})`,
-        lines: [{ label: 'RSI', role: 'PRIMARY', values }],
-        fixedRange: { low: 0, high: 100 },
+        title,
+        lines,
+        fixedRange: cp.fixedRange,
         readoutAt: (i) => [
           { text: `RSI(${RSI_PERIOD})`, role: 'LABEL' },
           { text: `RSI: ${localeNumber(values[i], 2)}`, role: 'PRIMARY' },
         ],
       };
     }
+    case 'KDJ': {
+      const kVals = lines[0].values;
+      const dVals = lines[1].values;
+      const jVals = lines[2].values;
+      return {
+        kind,
+        title,
+        lines,
+        readoutAt: (i) => [
+          { text: 'KDJ(9,3,3)', role: 'LABEL' },
+          { text: `K: ${localeNumber(kVals[i], 2)}`, role: 'PRIMARY' },
+          { text: `D: ${localeNumber(dVals[i], 2)}`, role: 'SECONDARY' },
+          { text: `J: ${localeNumber(jVals[i], 2)}`, role: 'TERTIARY' },
+        ],
+      };
+    }
+    case 'OI': {
+      const values = lines[0].values;
+      return {
+        kind,
+        title,
+        lines,
+        readoutAt: (i) => [{ text: `持仓量: ${formatCompact(values[i])}`, role: 'PRIMARY' }],
+      };
+    }
+  }
+}
+
+function computeSubPaneFull(
+  candles: Bar[],
+  closes: number[],
+  kind: SubPaneKind,
+  oi: OpenInterestSeries | null,
+): PaneCompute | null {
+  switch (kind) {
+    case 'VOLUME':
+      return {
+        kind,
+        title: '成交量',
+        lines: [],
+        bars: candles.map((c) => c.volume),
+        fromZero: true,
+      };
+    case 'MACD': {
+      const [fast, slow, signalPeriod] = MACD_PARAMS;
+      const m = macd(closes, fast, slow, signalPeriod);
+      return {
+        kind,
+        title: `MACD(${fast},${slow},${signalPeriod})`,
+        lines: [
+          { label: 'DIF', role: 'PRIMARY', values: m.dif },
+          { label: 'DEA', role: 'SECONDARY', values: m.signal },
+        ],
+        bars: m.histogram,
+        // 缓存的是「第 n-2 根处的递推状态」：末根（n-1）每次被替换时都由它推一根得出，
+        // 而第 n-2 根本身在末根更新中不变 ⇒ 整场实时推送该状态恒定，无需随 tick 滚动。
+        macdState: macdStateAt(closes, fast, slow, signalPeriod, closes.length - 2),
+      };
+    }
+    case 'RSI':
+      return {
+        kind,
+        title: `RSI(${RSI_PERIOD})`,
+        lines: [{ label: 'RSI', role: 'PRIMARY', values: rsi(closes, RSI_PERIOD) }],
+        fixedRange: { low: 0, high: 100 },
+        rsiState: rsiStateAt(closes, RSI_PERIOD, closes.length - 2),
+      };
     case 'KDJ': {
       const high = candles.map((c) => c.high);
       const low = candles.map((c) => c.low);
@@ -316,24 +416,83 @@ function buildSubPane(
           { label: 'D', role: 'SECONDARY', values: k.d },
           { label: 'J', role: 'TERTIARY', values: k.j },
         ],
-        readoutAt: (i) => [
-          { text: 'KDJ(9,3,3)', role: 'LABEL' },
-          { text: `K: ${localeNumber(k.k[i], 2)}`, role: 'PRIMARY' },
-          { text: `D: ${localeNumber(k.d[i], 2)}`, role: 'SECONDARY' },
-          { text: `J: ${localeNumber(k.j[i], 2)}`, role: 'TERTIARY' },
-        ],
       };
     }
     case 'OI': {
-      // 取不到（源不支持 / 刚换标的还没回来）就整块不出现，而不是画一块空板
       if (oi == null || oi.points.length === 0) return null;
       const values = alignOpenInterest(candles, oi.points, oi.baseCoin);
       return {
         kind,
         title: '持仓量',
         lines: [{ label: '持仓量', role: 'PRIMARY', values }],
-        readoutAt: (i) => [{ text: `持仓量: ${formatCompact(values[i])}`, role: 'PRIMARY' }],
       };
+    }
+  }
+}
+
+/**
+ * 末根增量路径：调用方保证只有 `candles[n-1]` 变化（0..n-2 根 Bar 引用未变）。
+ * 历史下标的指标值严格不变 ⇒ 数组 `slice()` 复用前缀、只重算 `n-1` 一项并返回新的数组引用。
+ */
+/**
+ * 流式缓冲复用约定：`values` / `bars` 底层数值数组由 builder 持有并**原地只写 `last` 一项**
+ * （数组拷贝 20 条 × 3 万根实测就要 ~2.3ms，原地写 20 个槽位是微秒级）；外层 `ChartLine` / `SubPaneData`
+ * 与返回的 `ChartSeries` 仍每次新建，保证 `readoutAt` 闭包绑定最新 `candles`。下游（画布/mainRange）
+ * 每帧现读数值，不按 `values` 引用做 memo。
+ */
+function computeSubPaneTail(
+  prev: PaneCompute,
+  candles: Bar[],
+  closes: number[],
+  oi: OpenInterestSeries | null,
+): PaneCompute {
+  const n = candles.length;
+  const last = n - 1;
+  switch (prev.kind) {
+    case 'VOLUME':
+      if (prev.bars) prev.bars[last] = candles[last].volume;
+      return { ...prev };
+    case 'MACD': {
+      if (!prev.macdState || n < 3) return computeSubPaneFull(candles, closes, prev.kind, oi)!;
+      const [fast, slow, signalPeriod] = MACD_PARAMS;
+      const r = macdNext(prev.macdState, closes[last], fast, slow, signalPeriod);
+      prev.lines[0].values[last] = r.dif;
+      prev.lines[1].values[last] = r.signal;
+      if (prev.bars) prev.bars[last] = r.histogram;
+      return {
+        ...prev,
+        lines: [
+          { ...prev.lines[0] },
+          { ...prev.lines[1] },
+        ],
+      };
+    }
+    case 'RSI': {
+      if (!prev.rsiState || n < 2) return computeSubPaneFull(candles, closes, prev.kind, oi)!;
+      const r = rsiNext(prev.rsiState, closes[last - 1], closes[last], RSI_PERIOD);
+      prev.lines[0].values[last] = r.value;
+      return { ...prev, lines: [{ ...prev.lines[0] }] };
+    }
+    case 'KDJ': {
+      const prevK = prev.lines[0].values[last - 1];
+      const prevD = prev.lines[1].values[last - 1];
+      if (!Number.isFinite(prevK) || !Number.isFinite(prevD)) {
+        return computeSubPaneFull(candles, closes, prev.kind, oi)!;
+      }
+      const kj = kdjNext(prevK, prevD, candles, last);
+      prev.lines[0].values[last] = kj.k;
+      prev.lines[1].values[last] = kj.d;
+      prev.lines[2].values[last] = kj.j;
+      return {
+        ...prev,
+        lines: [{ ...prev.lines[0] }, { ...prev.lines[1] }, { ...prev.lines[2] }],
+      };
+    }
+    case 'OI': {
+      const raw = oi && oi.points.length > 0 ? oiPointValueAt(oi.points, candles[last].timestamp) : NaN;
+      prev.lines[0].values[last] =
+        Number.isNaN(raw) ? NaN : oi?.baseCoin ? raw * candles[last].close : raw;
+      return { ...prev, lines: [{ ...prev.lines[0] }] };
     }
   }
 }
@@ -345,15 +504,18 @@ export interface MaFamilySpec {
   colors: MaColors;
 }
 
-export function buildSeries(
-  candles: Bar[],
+type OverlayMeta =
+  | { kind: 'MA'; period: number }
+  | { kind: 'EMA'; period: number }
+  | { kind: 'BOLL'; track: 'UP' | 'MB' | 'DN' };
+
+function buildOverlayFull(
+  closes: number[],
   families: MaFamilySpec[],
   showBoll: boolean,
-  kinds: SubPaneKind[],
-  oi: OpenInterestSeries | null = null,
-): ChartSeries {
-  const closes = candles.map((c) => c.close);
-  const overlayLines: ChartLine[] = [];
+): { lines: ChartLine[]; meta: OverlayMeta[] } {
+  const lines: ChartLine[] = [];
+  const meta: OverlayMeta[] = [];
   // 族的顺序固定按 MA_KINDS（MA 在前、EMA 在后）：读数带的分行次序因此与「点了哪个 chip」无关
   for (const kind of MA_KINDS) {
     const family = families.find((f) => f.kind === kind);
@@ -364,11 +526,12 @@ export function buildSeries(
       // 颜色跟**期数**走（`colors` 里存的就是期数 → 槽位）；
       // 缺映射时按升序序号兜底，保证直接调用 buildSeries 也不会画成同色。
       .forEach((period, i) => {
-        overlayLines.push({
+        lines.push({
           label: `${MA_KIND_LABEL[kind]}${period}`,
           role: maRoleForSlot(kind, family.colors[period] ?? i),
           values: compute(closes, period),
         });
+        meta.push({ kind, period });
       });
   }
   const bollData = showBoll ? boll(closes, BOLL_PERIOD, BOLL_MULTIPLIER) : null;
@@ -376,20 +539,141 @@ export function buildSeries(
     // 三条都要画：只加上下轨的话中轨（SMA）就没了。
     // 三线同色：BOLL 读作「一条通道」，不像 MA 那样按线分色；OCTONARY 是 MA / EMA 都不用的中性色。
     // 顺序即读数带里的显示顺序：上、中、下（2026-11-15 用户指定）。
-    overlayLines.push(
+    lines.push(
       { label: 'BOLL.UP', role: 'OCTONARY', values: bollData.upper },
       { label: 'BOLL.MB', role: 'OCTONARY', values: bollData.middle },
       { label: 'BOLL.DN', role: 'OCTONARY', values: bollData.lower },
     );
+    meta.push({ kind: 'BOLL', track: 'UP' }, { kind: 'BOLL', track: 'MB' }, { kind: 'BOLL', track: 'DN' });
   }
+  return { lines, meta };
+}
+
+/** 末根增量重算叠线：只动每条的 `n-1` 一项，0..n-2 直接沿用上一帧值。 */
+function buildOverlayTail(prevLines: ChartLine[], meta: OverlayMeta[], closes: number[]): ChartLine[] {
+  const n = closes.length;
+  const last = n - 1;
+  let bollTrack: { middle: number; upper: number; lower: number } | null = null;
+  return prevLines.map((line, idx) => {
+    const m = meta[idx];
+    const values = line.values;
+    if (m.kind === 'MA') {
+      values[last] = smaAt(closes, last, m.period);
+    } else if (m.kind === 'EMA') {
+      const prevVal = values[last - 1];
+      values[last] = Number.isFinite(prevVal) ? emaNext(prevVal, closes[last], m.period) : ema(closes, m.period)[last];
+    } else {
+      if (!bollTrack) bollTrack = bollAt(closes, last, BOLL_PERIOD, BOLL_MULTIPLIER);
+      values[last] = m.track === 'UP' ? bollTrack.upper : m.track === 'MB' ? bollTrack.middle : bollTrack.lower;
+    }
+    return { ...line };
+  });
+}
+
+function buildSeriesFull(
+  candles: Bar[],
+  families: MaFamilySpec[],
+  showBoll: boolean,
+  kinds: SubPaneKind[],
+  oi: OpenInterestSeries | null,
+): { series: ChartSeries; closes: number[]; overlayMeta: OverlayMeta[]; paneComputes: PaneCompute[] } {
+  const closes = candles.map((c) => c.close);
+  const { lines, meta } = buildOverlayFull(closes, families, showBoll);
+  const paneComputes: PaneCompute[] = [];
+  const subPanes: SubPaneData[] = [];
+  for (const k of SUB_PANE_KINDS) {
+    if (!kinds.includes(k)) continue;
+    const cp = computeSubPaneFull(candles, closes, k, oi);
+    if (!cp) continue;
+    paneComputes.push(cp);
+    subPanes.push(assembleSubPane(candles, cp));
+  }
+  return { series: { candles, overlayLines: lines, subPanes }, closes, overlayMeta: meta, paneComputes };
+}
+
+export function buildSeries(
+  candles: Bar[],
+  families: MaFamilySpec[],
+  showBoll: boolean,
+  kinds: SubPaneKind[],
+  oi: OpenInterestSeries | null = null,
+): ChartSeries {
+  return buildSeriesFull(candles, families, showBoll, kinds, oi).series;
+}
+
+export interface SeriesBuilder {
+  build: (
+    candles: Bar[],
+    families: MaFamilySpec[],
+    showBoll: boolean,
+    kinds: SubPaneKind[],
+    oi?: OpenInterestSeries | null,
+  ) => ChartSeries;
+}
+
+/**
+ * 带实例级缓存的序列构建器（`KlineCanvas` 每个挂载实例持一个，避免多实例串缓存）。
+ *
+ * 实时 WS/轮询更新每 ~250ms 换一次末根 Bar（`ChartView.applyLive` 的 `prev.slice(0,-1)` 保留前缀引用）：
+ * 纯 `useMemo` 会因此对整段历史全量重算 MA/EMA/BOLL/MACD/RSI/KDJ（n=1 万实测 ~3ms，翻页攒到几万根后 ~15ms），
+ * 落在缩放帧里就是一次肉眼可见的卡顿。命中「仅末根变化」时走 `buildOverlayTail` / `computeSubPaneTail`
+ * 只算最后一根，耗时降到 O(指标数)；其余（prepend、增删周期、参数变）自动回全量。
+ */
+export function createSeriesBuilder(): SeriesBuilder {
+  let cache: {
+    candles: Bar[];
+    closes: number[];
+    families: MaFamilySpec[];
+    showBoll: boolean;
+    kinds: SubPaneKind[];
+    oi: OpenInterestSeries | null;
+    result: ChartSeries;
+    overlayMeta: OverlayMeta[];
+    paneComputes: PaneCompute[];
+  } | null = null;
+
+  const onlyLastBarChanged = (next: Bar[], prev: Bar[]): boolean => {
+    if (next.length !== prev.length || next.length < 2) return false;
+    for (let i = 0; i < next.length - 1; i++) {
+      if (next[i] !== prev[i]) return false;
+    }
+    return next[next.length - 1] !== prev[prev.length - 1];
+  };
+
   return {
-    candles,
-    overlayLines,
-    // 按枚举声明顺序输出，多选后副图自上而下的次序不随点击先后跳；
-    // OI 没有数据时 buildSubPane 给 null，就地滤掉（它只是「暂时没得画」）
-    subPanes: SUB_PANE_KINDS.filter((k) => kinds.includes(k))
-      .map((k) => buildSubPane(candles, closes, k, oi))
-      .filter((pane): pane is SubPaneData => pane != null),
+    build(candles, families, showBoll, kinds, oi = null) {
+      if (
+        cache &&
+        cache.families === families &&
+        cache.showBoll === showBoll &&
+        cache.kinds === kinds &&
+        cache.oi === oi &&
+        onlyLastBarChanged(candles, cache.candles)
+      ) {
+        const n = candles.length;
+        const closes = cache.closes;
+        closes[n - 1] = candles[n - 1].close;
+        const overlayLines = buildOverlayTail(cache.result.overlayLines, cache.overlayMeta, closes);
+        const paneComputes = cache.paneComputes.map((cp) => computeSubPaneTail(cp, candles, closes, oi));
+        const subPanes = paneComputes.map((cp) => assembleSubPane(candles, cp));
+        const result: ChartSeries = { candles, overlayLines, subPanes };
+        cache = { candles, closes, families, showBoll, kinds, oi, result, overlayMeta: cache.overlayMeta, paneComputes };
+        return result;
+      }
+      const full = buildSeriesFull(candles, families, showBoll, kinds, oi);
+      cache = {
+        candles,
+        closes: full.closes,
+        families,
+        showBoll,
+        kinds,
+        oi,
+        result: full.series,
+        overlayMeta: full.overlayMeta,
+        paneComputes: full.paneComputes,
+      };
+      return full.series;
+    },
   };
 }
 

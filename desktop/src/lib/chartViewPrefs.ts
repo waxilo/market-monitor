@@ -97,8 +97,14 @@ export function loadChartViewPrefs(): ChartViewPrefs {
   return cached;
 }
 
-/** 只落横纵缩放；`viewport.rightOffset` 不进存档。 */
+/**
+ * 立即落盘（复位、拖拽松手、弹簧停稳终态）：同时作废尚未到期的防抖保存 ——
+ * 否则滚轮尾帧挂起的旧快照会在 250ms 后反扑，把复位结果从存档里盖回去。
+ */
 export function saveChartViewPrefs(viewport: Viewport, price: PriceView): void {
+  if (saveTimer !== undefined) window.clearTimeout(saveTimer);
+  saveTimer = undefined;
+  pending = null;
   cached = snapshot(viewport, price);
   localStorage.setItem(CHART_VIEW_KEY, serialize(cached));
 }

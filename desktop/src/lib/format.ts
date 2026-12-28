@@ -21,6 +21,24 @@ export function decimalsFor(tickSize?: string | null): number {
   return scale <= 2 ? 2 : Math.min(scale, 12);
 }
 
+/**
+ * 带千分位与小数位的本地化数字（与原 `toLocaleString('en-US', {...})` 输出逐字一致）。
+ * `Intl.NumberFormat` 实例按小数位缓存复用：构造/隐藏 Intl 解析是画布每帧读数里的热点之一，
+ * 高频缩放/平移逐帧调用缓存实例 `.format()` 可省掉反复构造开销。
+ */
+const numberFormatters = new Map<number, Intl.NumberFormat>();
+
+export function formatLocaleNumber(value: number | undefined | null, decimals: number): string {
+  if (value === undefined || value === null || Number.isNaN(value)) return NO_DATA;
+  const dec = Math.max(0, Math.min(20, Math.trunc(decimals) || 0));
+  let nf = numberFormatters.get(dec);
+  if (!nf) {
+    nf = new Intl.NumberFormat('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
+    numberFormatters.set(dec, nf);
+  }
+  return nf.format(value);
+}
+
 export function formatPrice(value?: number | null, tickSize?: string | null): string {
   if (value == null || Number.isNaN(value)) return NO_DATA;
   return value.toFixed(decimalsFor(tickSize));

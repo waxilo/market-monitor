@@ -13,7 +13,10 @@ import {
   gridLines,
   initialPriceView,
   initialViewport,
+  MAX_BARS,
   needsOlder,
+  OLDER_MARGIN_MAX,
+  OLDER_MARGIN_MIN,
   overlapShare,
   panPriceView,
   panViewport,
@@ -30,17 +33,15 @@ import {
   timeLabelPlacements,
   toFraction,
   viewportAdjusted,
-  zoomAnimStep,
   zoomPriceView,
   zoomViewport,
-  ZOOM_WHEEL_SENS,
   type DragAxis,
   type PriceView,
   type Range,
   type Viewport,
 } from '../lib/chartMath';
 import {
-  buildSeries,
+  createSeriesBuilder,
   formatCandleTime,
   mainRange,
   overlayFamilies,
@@ -49,6 +50,7 @@ import {
   type LineRole,
   type MaFamilySpec,
   type ReadoutSegment,
+  type SeriesBuilder,
   type SubPaneKind,
 } from '../lib/chartSeries';
 import {
@@ -62,7 +64,16 @@ import {
   TIME_AXIS_H,
   type ChartHeights,
 } from '../lib/chartLayout';
-import { decimalsFor, formatCompact } from '../lib/format';
+import { decimalsFor, formatCompact, formatLocaleNumber } from '../lib/format';
+import {
+  approachRange,
+  floatBodyRect,
+  rangeSettled,
+  shouldDeferOlder,
+  stepZoomSpring,
+  wheelDeltaLog,
+  type SpringState,
+} from '../lib/viewMotion';
 import {
   loadChartViewPrefs,
   saveChartViewPrefs,
@@ -70,7 +81,13 @@ import {
 } from '../lib/chartViewPrefs';
 import { minutesOf } from '../lib/intervals';
 import { isSameLine, type DrawTool, type LineSelection } from '../lib/lineSelection';
-import { lineBadgeVisible, nearestLineWithin, type PriceLine } from '../lib/priceLines';
+import {
+  hlineGuideY,
+  lineBadgeVisible,
+  nearestLineWithin,
+  priceLineTransientBadge,
+  type PriceLine,
+} from '../lib/priceLines';
 import {
   clipLineToRect,
   nearestTrendBody,
@@ -491,6 +508,61 @@ function drawLineNote(
  * 落点命中的判定留在画布内部：命中谁就 `onSelect` 谁，改哪条线由 ChartView 的划线区按钮决定。
  */
 
+/** 右缘浮动价签（底层画线/最新价与顶层十字光标共用同一画法）。 */
+function drawPriceBadge(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  centerY: number,
+  bg: string,
+  fg: string,
+  plotW: number,
+  mainTop: number,
+  mainBottom: number,
+) {
+  const w = ctx.measureText(text).width + 8;
+  const h = 14;
+  const y = clampNum(centerY - h / 2, mainTop, Math.max(mainTop, mainBottom - h));
+  const left = Math.max(0, plotW - AXIS_GUTTER - w);
+  ctx.fillStyle = bg;
+  roundRect(ctx, left, y, w, h, 3);
+  ctx.fillStyle = fg;
+  ctx.fillText(text, left + 5, y + h / 2 + 0.5);
+}
+
+/** 底层一帧算出的几何快照：顶层 overlay 复用同一份量程/槽宽，保证两层逐像素对齐。 */
+interface FrameGeom {
+  cssW: number;
+  cssH: number;
+  dpr: number;
+  plotW: number;
+  plotBottom: number;
+  mainTop: number;
+  mainBottom: number;
+  mh: number;
+  gh: ChartHeights;
+  rs: number;
+  re: number;
+  dec: number;
+  families: ChartLineLike[][];
+  mainR: Range;
+  xOf: (i: number) => number;
+}
+
+interface ChartLineLike {
+  values: number[];
+  label: string;
+  role: LineRole;
+}
+
+interface AxisSpring extends SpringState {
+  active: boolean;
+}
+
+const idleSpring = (): AxisSpring => ({ x: 0, v: 0, target: 0, active: false });
+
+/** 纵向基准平滑时间常数（ms）：横向缩放时自动量程按它追踪新窗口，不随整数下标瞬跳。 */
+const RANGE_TAU_MS = 80;
+
 interface Props {
   candles: Bar[];
   /**
@@ -586,12 +658,28 @@ export function KlineCanvas({
   onMoveTrendAnchor,
   onNeedOlder,
 }: Props) {
+  const seriesBuilderRef = useRef<SeriesBuilder | null>(null);
+  if (!seriesBuilderRef.current) seriesBuilderRef.current = createSeriesBuilder();
   const series = useMemo(
-    () => buildSeries(candles, families, showBoll, subPanes, openInterest),
+    () => seriesBuilderRef.current!.build(candles, families, showBoll, subPanes, openInterest),
     [candles, families, showBoll, subPanes, openInterest],
   );
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  /** 顶层十字光标/读数画布：pointer-events:none，事件全落底层；背景透明。 */
+  const overlayRef = useRef<HTMLCanvasElement>(null);
+  /** 底层最近一次绘制产出的几何快照，供顶层单独重画时复用。 */
+  const frameGeomRef = useRef<FrameGeom | null>(null);
+  /** 当帧实际使用的纵向基准量程（缩放平滑期与自动量程可能不同，命中/反算必须读它）。 */
+  const displayBaseRef = useRef<Range | null>(null);
+  /** 正在按住拖动的水平线下标（拖动态临时亮右缘价位牌用，松手清空）。 */
+  const priceDragIndexRef = useRef<number | null>(null);
+  /** 横向缩放期间的平滑纵向基准与平滑激活标记（弹簧停稳且量程收敛后清回精确自动量程）。 */
+  const rangeEaseRef = useRef<Range | null>(null);
+  const subRangeEaseRef = useRef<Map<SubPaneKind, Range>>(new Map());
+  const rangeEaseActiveRef = useRef(false);
+  const rangeLastTsRef = useRef(0);
+  const dragActiveRef = useRef(false);
   /**
    * 时间轴视窗与价格量程（缩放倍数 + 平移量，1 / 0 = 自动量程）—— 两枚「用户意图」。
    *
@@ -622,24 +710,36 @@ export function KlineCanvas({
    */
   const recenterPendingRef = useRef(false);
   /**
-   * 滚轮缩放的**平滑动画**状态（2026-12-05 用户「放大放小一顿一顿」）。
+   * 滚轮缩放的临界阻尼弹簧状态（横轴 `bars` 与 Shift 纵轴 `price` 各自独立，共用一条 rAF）。
    *
-   * 根因：滚轮的 delta 是一格一格的（普通鼠标一格 = 100~120），此前把每格
-   * `exp(delta*k)` 直接应用，等于每格瞬跳 ~16% —— 几何口径早就是浮点连续的，
-   * 卡顿全出在这一步。现在把每格的目标倍率**累进 pending**，由 rAF 逐帧按
-   * 固定比例消耗（指数趋近）：一格的行程摊到 2~3 帧连续播完，连滚就是流水般的缩放。
-   * 锚点随最后一次滚轮事件更新（连滚时锚一直跟着鼠标走）。
+   * 对数空间记录累计倍率位移 `x`、速度 `v` 与目标 `target`：滚轮事件只往 `target` 加对数增量，
+   * 位置由 rAF 按真实 dt 推进（`stepZoomSpring`），逐帧取 `exp(logDelta)` 作用到视窗 ——
+   * 速度连续无超调、无末帧硬吞残量、无格间死区，且不受 60Hz/144Hz 刷新率影响。
    */
-  const zoomAnimRef = useRef<{
-    /** 尚未应用的累计倍率（1 = 没有行程）；与 zoomViewport/zoomPriceView 的 factor 同语义。 */
-    pending: number;
-    /** 横向缩放的锚点（0..1，鼠标在绘图区的横向比例）。 */
-    anchor: number;
-    /** 本轮滚轮缩放的轴向：Shift = 纵轴（价格量程），否则横轴（时间窗）。 */
-    axis: 'bars' | 'price';
-    /** 进行中的动画帧 id（0 = 空闲）。 */
+  const zoomRef = useRef<{
+    bars: AxisSpring;
+    price: AxisSpring;
     raf: number;
-  }>({ pending: 1, anchor: 0.5, axis: 'bars', raf: 0 });
+    lastTs: number;
+    anchor: number;
+  }>({ bars: idleSpring(), price: idleSpring(), raf: 0, lastTs: 0, anchor: 0.5 });
+  const zoomActiveRef = useRef(false);
+  const stopZoom = useCallback(() => {
+    const a = zoomRef.current;
+    if (a.raf) cancelAnimationFrame(a.raf);
+    a.raf = 0;
+    a.lastTs = 0;
+    a.bars = idleSpring();
+    a.price = idleSpring();
+    zoomActiveRef.current = false;
+  }, []);
+  const clearRangeEase = useCallback(() => {
+    rangeEaseRef.current = null;
+    rangeEaseActiveRef.current = false;
+    rangeLastTsRef.current = 0;
+    subRangeEaseRef.current.clear();
+    displayBaseRef.current = null;
+  }, []);
   /**
    * 十字光标。`index` 是**吸附到槽位**的下标，可能越出序列末根（右侧留白 = 未来的槽，
    * 见 `chartMath.barIndexAt`）；`onBar` = 压在有数据的槽上，`future` = 压在最新一根右边的
@@ -736,9 +836,16 @@ export function KlineCanvas({
    * 去重、在飞、失败退避都在 ChartView 侧收口。
    */
   const reportOlder = useCallback(() => {
-    if (needsOlder(vpRef.current, modelRef.current.series.candles.length)) {
-      modelRef.current.onNeedOlder();
-    }
+    const n = modelRef.current.series.candles.length;
+    if (!needsOlder(vpRef.current, n)) return;
+    const margin = clampNum(
+      clampViewport(vpRef.current, n).visibleBars,
+      OLDER_MARGIN_MIN,
+      OLDER_MARGIN_MAX,
+    );
+    const busy = zoomActiveRef.current || rangeEaseActiveRef.current;
+    if (shouldDeferOlder(busy, plotStart(vpRef.current, n), margin)) return;
+    modelRef.current.onNeedOlder();
   }, []);
 
   /**
@@ -749,30 +856,13 @@ export function KlineCanvas({
     reportOlder();
   }, [series, reportOlder]);
 
-  const draw = useCallback(() => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
+  /** 调整画布位图尺寸并复位变换到 CSS 像素坐标。 */
+  const setupCtx = (canvas: HTMLCanvasElement): { ctx: CanvasRenderingContext2D; cssW: number; cssH: number; dpr: number } | null => {
     const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    const {
-      series: s,
-      heights: gh,
-      interval: iv,
-      tickSize: ts,
-      priceLines: pl,
-      trendLines: tl,
-      linesLocked: lock,
-      selection: sel,
-    } = modelRef.current;
-    const mh = gh.mainH;
-    const list = s.candles;
-    const n = list.length;
+    if (!ctx) return null;
     const cssW = canvas.clientWidth;
     const cssH = canvas.clientHeight;
-    // 尺寸还没量到（首帧、面板收起中）就什么都不画。注意**「没有数据」不在此列** ——
-    // 那时要出骨架，见下面 n === 0 的分支（这里返早会让换周期的那段变成一块全白）。
-    if (cssW <= 0 || cssH <= 0) return;
-
+    if (cssW <= 0 || cssH <= 0) return null;
     const dpr = window.devicePixelRatio || 1;
     if (canvas.width !== Math.round(cssW * dpr) || canvas.height !== Math.round(cssH * dpr)) {
       canvas.width = Math.round(cssW * dpr);
@@ -780,363 +870,37 @@ export function KlineCanvas({
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx.clearRect(0, 0, cssW, cssH);
-    // 折线圆头圆角（2026-12-05 皮肤级改造）：MA/EMA 的 polyline 转折不再出毛刺尖角，
-    // 这是「专业感」最便宜的一档 —— 只影响描边，不影响 fillRect 的蜡烛/量柱。
     ctx.lineJoin = 'round';
     ctx.lineCap = 'round';
     ctx.font = FONT;
     ctx.textBaseline = 'middle';
-    const p = readPalette();
+    return { ctx, cssW, cssH, dpr };
+  };
 
-    // 绘图宽 = 画布宽：右轴那一列不再扣掉（2026-11-21 用户：右侧不再空出一块放价签，
-    // 图表铺满，价签浮在图上 —— 见 `drawBadge` 与 `AXIS_GUTTER`）。
-    const plotW = Math.max(1, cssW);
-
-    /**
-     * 数据还没到（换标的 / 换周期 / 换数据源之后的那一段）：画**骨架**。
-     * 组件侧此时挂着一层遮罩（`.chart-loading`），两者合起来才是完整观感 ——
-     * 骨架负责「版面不变」，遮罩负责「说清楚正在取数」。
-     */
-    if (n === 0) {
-      drawSkeleton(ctx, p, plotW, gh, s.subPanes.length);
-      return;
-    }
-
-    const families = overlayFamilies(s);
-    // 各段的纵向落点统一取自 heights：主图与副图的边界只有一处定义
-    const mainTop = gh.mainTop;
-    const mainBottom = gh.mainBottom;
-    const plotBottom = mainBottom + gh.subPanesH;
-
-    const vp = clampViewport(vpRef.current, n);
-    const [ws, we] = dataWindow(vpRef.current, n);
-    // 纵向基准：手势期间取冻结值（见 panBaseRef），平时只由可见窗口决定 ——
-    // 用户的纵向缩放/平移是叠在它之上的用户意图
-    const rangeBase = panBaseRef.current ?? mainRange(s, ws, we);
-    const mainR = priceRange(rangeBase, priceRef.current);
-    const subRs = s.subPanes.map((pane) => subRange(pane, ws, we));
-    /**
-     * 可见窗口里的最高 / 最低那一根（币安式极值标注，画法见主图那段）。
-     * 标的是「画布上这几根 K 线的高低」：平移或缩放换了一批 K 线，标就跟着换成新窗口的极值。
-     * 同价取**较新**的一根，标与线更靠近右侧正在走的部分。
-     */
-    let hiIdx = -1;
-    let loIdx = -1;
-    for (let i = ws; i <= we; i++) {
-      const c = list[i];
-      if (!c) continue;
-      if (hiIdx < 0 || c.high >= list[hiIdx].high) hiIdx = i;
-      if (loIdx < 0 || c.low <= list[loIdx].low) loIdx = i;
-    }
-    const extremes: { index: number; price: number }[] = [];
-    if (hiIdx >= 0) extremes.push({ index: hiIdx, price: list[hiIdx].high });
-    if (loIdx >= 0) extremes.push({ index: loIdx, price: list[loIdx].low });
-    const [rs, re] = plotRange(vpRef.current, n);
-    const start = plotStart(vpRef.current, n);
-    const slot = plotW / Math.max(1, vp.visibleBars);
-    const xOf = (i: number) => (i - start + 0.5) * slot;
+  /**
+   * 顶层 overlay：十字光标横竖线、十字价签与日期标、Tab 主图详情牌、副图常驻读数。
+   * 只清自己这块透明画布重画，不碰底层 K 线 —— 纯鼠标移动/Tab 切换走它即可。
+   */
+  const drawOverlay = useCallback(() => {
+    const canvas = overlayRef.current;
+    const g = frameGeomRef.current;
+    if (!canvas || !g) return;
+    const env = setupCtx(canvas);
+    if (!env) return;
+    const { ctx } = env;
     const yOf = (fraction: number, top: number, height: number) => top + fraction * height;
-    // 实体随槽宽等比，**但槽里必须留缝**（规则与取值见 chartMath.candleBodyRect）：
-    // 曾用 `Math.max(1, round(slot * 0.66)) | 1`，缩到槽宽 3~4px 时会算出 3px，
-    // 相邻两根只剩不到 0.5px 缝，整排 K 线糊成一条连续色带（2026-11-21 用户）。
-    // 它返回的宽度恒为奇数、左缘恒为整数：柱心正好压在 `round(x) + 0.5` 这一列，
-    // 与下面 `vline` 的影线严格共线 —— 偶数宽 / 取整左缘的写法会差 1px（芯歪到实体一侧）。
-    const bodyRect = (x: number) => candleBodyRect(x, slot, dpr);
-    const dec = decimalsFor(ts);
-    /** 价格读数（轴上的价签与划线价牌共用一套小数位）。 */
-    const priceText = (price: number) =>
-      price.toLocaleString('en-US', { minimumFractionDigits: dec, maximumFractionDigits: dec });
-    /** 一根 K 线的时长（直线锚点的时间 ⇄ 下标换算用）。 */
-    const ivMs = (minutesOf(iv) ?? 15) * 60_000;
-    /**
-     * 过两点画**无限直线**并裁到主图。
-     * 直线是「两点定一条线」的语义：向两端延伸、到绘图区边界才断，不是 A-B 线段。
-     * 线型恒为实线（与水平线同一口径，见下面水平线那段）：一笔画下去就是一条实线，
-     * 不存在「预览虚线、落定实线」两套样子。
-     */
-    const mainRect = { left: 0, top: mainTop, right: plotW, bottom: mainBottom };
-    const infiniteLine = (fromX: number, fromY: number, toX: number, toY: number) => {
-      const seg = clipLineToRect(fromX, fromY, toX, toY, mainRect);
-      if (!seg) return;
-      ctx.beginPath();
-      ctx.moveTo(seg.x1, seg.y1);
-      ctx.lineTo(seg.x2, seg.y2);
-      ctx.stroke();
-    };
-
-    // ── 主图：网格 + 蜡烛 + 均线 + 最新价虚线 ──
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(0, mainTop, plotW, mh);
-    ctx.clip();
-
-    // 主图**不画横向网格线**（2026-12-03 用户：画布要纯白，不要那几条浅灰横条）。
-    // 早先这里按 1-2-5 阶梯铺满 `gridLines(mainR)`，浅色主题下就是一张方格纸；
-    // 价位参考现在只靠右缘那几枚浮动价签（最新价 / 极值 / 十字光标 / 划线价位牌）。
-    // 副图的分隔线与零轴仍走 `p.grid`（见下面副图那段）—— 那是**区块边界**，不是方格纸。
-
-    ctx.lineWidth = 1;
-    for (let i = rs; i <= re; i++) {
-      const c = list[i];
-      if (!c) continue;
-      const x = xOf(i);
-      if (x < -1 || x > plotW + 1) continue;
-      const color = c.close >= c.open ? p.up : p.down;
-      ctx.strokeStyle = color;
-      const highY = yOf(toFraction(mainR, c.high), mainTop, mh);
-      const lowY = yOf(toFraction(mainR, c.low), mainTop, mh);
-      if (slot < 1.5) {
-        // 密度太高时实体只会糊成一片，退化成一根影线
-        vline(ctx, x, Math.min(highY, lowY), Math.max(highY, lowY));
-        continue;
-      }
-      vline(ctx, x, highY, lowY);
-      const openY = yOf(toFraction(mainR, c.open), mainTop, mh);
-      const closeY = yOf(toFraction(mainR, c.close), mainTop, mh);
-      ctx.fillStyle = color;
-      const { left, w } = bodyRect(x);
-      ctx.fillRect(
-        left,
-        Math.round(Math.min(openY, closeY)),
-        w,
-        Math.max(1, Math.abs(closeY - openY)),
-      );
-    }
-
-    ctx.lineWidth = W_LINE;
-    ctx.lineJoin = 'round';
-    ctx.lineCap = 'round';
-    for (const line of s.overlayLines) {
-      ctx.strokeStyle = roleColor(line.role, p);
-      strokeLine(ctx, line.values, rs, re, xOf, (i) =>
-        yOf(toFraction(mainR, line.values[i]), mainTop, mh),
-      );
-    }
-
-    // 下面这一整段（水平线 / 两点直线 / 半截直线预览）的**线型由每条线自己决定**
-    // （`dashed`，缺省虚线、`false` 才是用户改回的实线）。进段先清掉残留 dash —— 别让
-    // 上面某个绘制分支的虚线渗进来；段内每条线画完也各自复位。
-    ctx.setLineDash([]);
-
-    // 用户画的水平线横贯主图，压在 K 线/均线之上、最新价之下
-    // （最新价是行情本身，任何时候都不该被遮）。价格标在下面与最新价标一起画。
-    //
-    // **颜色**三档（2026-11-26 定稿）：选中 → 黄（临时交互态，压过告警色）、
-    // 挂告警 → 红（要等着被触发，得一眼从普通划线里分出来）、普通划线 → 中性
-    // （浅色主题近黑、深色主题近白）。两点直线同一套。
-    // **线型**是用户自己的选择（实线 / 虚线），与颜色正交 —— 颜色说「会不会响 / 是不是正在动」，
-    // 线型只说「这条线我想画淡一点」。早期给告警线配虚线算过语义，那样「虚线 = 会响」和
-    // 「虚线 = 用户想要虚线」就会抢同一个形状，现在形状全部还给人。
-    /**
-     * 线备注牌：先记下来、等这一层所有线（连最新价那条虚线也算）画完再统一「盖章」。
-     * 牌是实心的、牌心就压在线 y 上 ⇒ 线在牌底下断成两截，看着就是线从牌里穿过去；
-     * 所以**任何线都不许从牌面上穿过去**，只能在所有线之后画。
-     */
-    const noteChips: { text: string; x: number; y: number; fg: string; bg: string }[] = [];
-    /** 选中 = **线色转黄**（2026-11-26 起，颜色是此刻唯一的状态信号）；粗细与位置照旧不动 ——
-     *  加粗会把对价的那一圈带偏（2026-11-15）。 */
-    const selTrend = sel?.kind === 'trend' ? sel.index : -1;
-    const selPrice = sel?.kind === 'price' ? sel.index : -1;
-    // 水平线：线上任意位置都能按住拖（2026-11-26 起无端点把手）。选中信号只有线色转黄 ——
-    // 曾配一道对称外发光，2026-12-05 用户「感觉会发光一样」整层移除（见上面常量处的注释）。
-    if (pl.length > 0) {
-      pl.forEach((line, index) => {
-        const y = yOf(toFraction(mainR, line.price), mainTop, mh);
-        if (y < mainTop || y > mainBottom) return;
-        // 三档（2026-11-26）：选中 = 黄（正在操作这一条，压过告警色）、挂告警 = 红、普通 = 中性。
-        const picked = index === selPrice;
-        const color = picked ? p.line : line.alert ? p.down : p.plain;
-        // 线型跟 `dashed` 走。`!== false` 而不是 `=== true`：缺省即虚线，只有用户手动改回实线才落 false。
-        ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
-        ctx.strokeStyle = color;
-        ctx.lineWidth = W_LINE;
-        hline(ctx, 0, plotW, y);
-        ctx.setLineDash([]);
-        // 备注牌串在线的左端（图上一眼从左边读起），牌面与右轴那枚价签同一套：
-        // 牌底 = 线色，字色取与它反差最大的一档（黄底配深字、中性/红底配纸色字）。
-        if (line.note) {
-          noteChips.push({
-            text: line.note,
-            x: 8,
-            y,
-            fg: picked ? p.onAccent : p.paper,
-            bg: color,
-          });
-        }
-      });
-    }
-
-    // 用户画的两点直线：与水平线同一套三档色（普通中性 / 选中黄 / 告警红 ——
-    // 直线本身不挂告警，所以实际只有前两档），线型同样由 `dashed` 决定。两者只差形状 ——
-    // 横线读作「一个价位」、斜线读作「一条斜率」，颜色与线型都不必再分工。
-    // 端点把手**只画在选中的那条上**：把手是「这条线现在能拖」的信号。
-    ctx.strokeStyle = p.line;
-    ctx.lineWidth = W_LINE;
-    tl.forEach((line, index) => {
-      const a = anchorPx(line.a, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-      const b = anchorPx(line.b, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-      // 选中不改粗细、不加光晕：对齐靠的就是线本来的位置（见上面水平线同一口径），
-      // 选中信号是**线色转黄** + 两端锚点把手。
-      const picked = index === selTrend;
-      const color = picked ? p.line : p.plain;
-      ctx.strokeStyle = color;
-      ctx.lineWidth = W_LINE;
-      ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
-      infiniteLine(a.x, a.y, b.x, b.y);
-      ctx.setLineDash([]);
-      // 备注挂在**看得见的那个锚点**旁：A 被判出绘图区（线画到未来/过去很远）就换 B ——
-      // 否则「给这条直线写了备注但图上找不到」。
-      if (!line.note) return;
-      const inView = (pt: { x: number; y: number }) =>
-        pt.x >= 0 && pt.x <= plotW && pt.y >= mainTop && pt.y <= mainBottom;
-      const spot = inView(a) ? a : inView(b) ? b : null;
-      if (!spot) return;
-      // 牌心压在锚点所在的那条斜线上（往右让开一点，别压住把手）；牌底跟线色、字色取反差色。
-      noteChips.push({
-        text: line.note,
-        x: spot.x + 8,
-        y: spot.y,
-        fg: picked ? p.onAccent : p.paper,
-        bg: color,
-      });
-    });
-    // 待定的两点直线预览也吃这个宽度（下面的 infiniteLine 用的是当前 ctx.lineWidth）
-    ctx.lineWidth = W_LINE;
-    const selectedTrend = selTrend >= 0 ? tl[selTrend] : undefined;
-    if (!lock && selectedTrend) {
-      // 选中信号 = **只有两端**这两枚圆点（2026-11-23 起中点那枚已删）。
-      // 两端=改角度；整根平移改成按住线身（`onTrendBody`），于是屏幕上不再有一枚
-      // 正好压在中央、既挡读数又抢「中央上下拖 = 调量程」起手位的圆点。
-      for (const anchor of [selectedTrend.a, selectedTrend.b]) {
-        const pt = anchorPx(anchor, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-        drawTrendHandle(ctx, pt.x, pt.y, p, mainTop, mainBottom, plotW);
-      }
-    }
-
-    // 画了一半的直线（划线区选了「直线」、已经落了第一个点）的预览：起点把手 + 过起点与鼠标的
-    // **实线、中性色**（预览的就是成品的样子：一条普通的中性无限直线；线型/颜色落点后才改得动）
-    const pending = pendingRef.current;
-    if (pending) {
-      const a = anchorPx(pending.a, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-      if (pending.to) {
-        const b = anchorPx(pending.to, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-        infiniteLine(a.x, a.y, b.x, b.y);
-      }
-      drawTrendHandle(ctx, a.x, a.y, p, mainTop, mainBottom, plotW);
-    }
-
-    const last = list[n - 1];
-    const lastY = yOf(toFraction(mainR, last.close), mainTop, mh);
-    /** 最新价的涨跌色：与 App 同口径，跟着**最新这一根**的收盘 vs 开盘走（实时跳动时也会翻面）。 */
-    const lastColor = last.close >= last.open ? p.up : p.down;
-    if (lastY >= mainTop && lastY <= mainBottom) {
-      // 最新价线走涨跌色（与 App 一致）：它是「现在在哪儿」，而这一根的颜色就是最近的答案。
-      // 与划线 / 指标线同粗（同一变量 [W_LINE]）：这一条是现价的参照线。2026-11-15 曾 1px 看丢，
-      // 2026-11-21 收回 1.5（太粗），2026-12-05 起与全线统一 1.25。
-      ctx.strokeStyle = lastColor;
-      ctx.lineWidth = W_LINE;
-      ctx.setLineDash(LAST_PRICE_DASH);
-      hline(ctx, 0, plotW, lastY);
-      ctx.setLineDash([]);
-    }
-
-    // ── 可见区间最高 / 最低的极值标（币安式，2026-12-05）──
-    // 从极值那根蜡烛往右拉一条**短**延长虚线，线尾直接在画布上标出价格数字：
-    // 线短、不横贯全图也不贴右缘，数字跟着线尾走、落在图内 —— 一眼看出「这个数字
-    // 说的是图上哪个点」。旧版（虚线拉到右缘 + 右缘价签）当天上午刚整档移除，
-    // 这是同日按币安样式重做的折中。统一用灰（p.label）：它们是「这段行情的上下沿」
-    // 这类注释，不抢最新价（涨跌色）与划线的注意力。
-    const EXT_LINE_LEN = 28;
-    const drawExtreme = (index: number, price: number) => {
-      const y = yOf(toFraction(mainR, price), mainTop, mh);
-      if (y < mainTop || y > mainBottom) return;
-      const x0 = Math.max(0, xOf(index));
-      const text = priceText(price);
-      const tw = ctx.measureText(text).width;
-      // 线先按足长画，只有线尾 + 数字会越出绘图区时才缩短：
-      // ⚠️ 不能无条件减去数字宽度 —— 那会让线永远只剩兜底长度（2026-12-05 实测踩过）
-      const x1 = Math.max(x0 + 2, Math.min(x0 + EXT_LINE_LEN, plotW - tw - 8));
-      ctx.globalAlpha = 0.5;
-      ctx.strokeStyle = p.label;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([2, 3]);
-      hline(ctx, x0, x1, y);
-      ctx.setLineDash([]);
-      ctx.globalAlpha = 1;
-      // `textBaseline='middle'`（本函数开头统一设过）⇒ 数字与虚线自然同高
-      ctx.fillStyle = p.label;
-      ctx.fillText(text, x1 + 4, y);
-    };
-    for (const mark of extremes) drawExtreme(mark.index, mark.price);
-
-    // 备注牌**最后盖章**：牌心压在线 y 上，实心牌把线盖掉一截 ⇒ 线看着从牌里穿过去。
-    // 放在最新价虚线之后，是为了让牌面永远干净（牌上不许有别的线划过去）。
-    //
-    // 划线自己的价位牌**不在这里**：它和最新价 / 极值 / 十字光标一起画在图表右侧（悬浮）
-    // （2026-11-15 用户：不和其他价签分开放），见下面「价格标」那段。
-    // 备注牌仍在左端（图上一眼从左边读起）。
-    for (const chip of noteChips) {
-      drawLineNote(ctx, chip.text, chip.x, chip.y, chip.fg, chip.bg, plotW, mainTop, mainBottom);
-    }
-    ctx.restore();
-
-    // ── 副图：分隔线 + 零轴 + 柱 + 线 ──
-    s.subPanes.forEach((pane, k) => {
-      const paneTop = mainBottom + k * gh.paneH + SUB_READOUT_H;
-      const paneH = gh.paneH - SUB_READOUT_H;
-      const range = subRs[k];
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(0, paneTop, plotW, paneH);
-      ctx.clip();
-      ctx.strokeStyle = p.grid;
-      ctx.lineWidth = 1;
-      ctx.setLineDash([]);
-      hline(ctx, 0, plotW, paneTop);
-      if (range.low < 0 && range.high > 0) {
-        hline(ctx, 0, plotW, yOf(toFraction(range, 0), paneTop, paneH));
-      }
-      if (pane.bars) {
-        const zero = yOf(toFraction(range, clampNum(0, range.low, range.high)), paneTop, paneH);
-        // 量柱永远比蜡烛淡一档（币安做法）：0.55 —— 它是背景性的量能参照，不抢主图
-        ctx.globalAlpha = 0.55;
-        for (let i = rs; i <= re; i++) {
-          const value = pane.bars[i];
-          if (value === undefined || Number.isNaN(value)) continue;
-          const c = list[i];
-          const x = xOf(i);
-          if (x < -1 || x > plotW + 1) continue;
-          const y = yOf(toFraction(range, value), paneTop, paneH);
-          ctx.fillStyle = !c || c.close >= c.open ? p.up : p.down;
-          const { left, w } = bodyRect(x);
-          ctx.fillRect(
-            left,
-            Math.round(Math.min(y, zero)),
-            w,
-            Math.max(1, Math.abs(zero - y)),
-          );
-        }
-        ctx.globalAlpha = 1;
-      }
-      ctx.lineWidth = W_LINE;
-      for (const line of pane.lines) {
-        ctx.strokeStyle = roleColor(line.role, p);
-        strokeLine(ctx, line.values, rs, re, xOf, (i) =>
-          yOf(toFraction(range, line.values[i]), paneTop, paneH),
-        );
-      }
-      ctx.restore();
-    });
-
-    // ── 十字光标（悬停）：竖线贯穿全部窗格、横线只在主图 ──
-    // 竖线画在**真实蜡烛与未来槽**上：视窗右侧那段留白是「接下来还没走出来的槽」，
-    // 光标停上去读的是外推出来的时间与光标价位（`future`，2026-12-02 用户「看不到预测的日期和点位」）。
-    // 再往右越过绘图区（价格轴列上）就不画 —— 那里没有列，标出来的时间不属于任何位置。
-    // **划线工具态整套不画**（2026-12-09 用户）：线、价位标、日期标都是十字定位线的一部分，
-    // 划线时的定位由预览线 + 黄色箭头承担；crossRef 仍照常跟踪 —— 落点取价（shownPriceY）
-    // 读的是「屏上已经显示的十字光标」，这层内部依赖不受绘制开关影响。
+    const {
+      plotW: pw, mainTop, mainBottom, mh, plotBottom, gh, rs, re, dec, families, xOf,
+    } = g;
+    const p = readPalette();
+    const s = modelRef.current.series;
+    const list = s.candles;
+    const n = list.length;
     const cross = crossRef.current;
     const crossHidden = modelRef.current.tool !== 'none';
+    const mainR = g.mainR;
+
+    // ── 十字光标横/竖线 ──
     if (cross && !crossHidden && cross.index >= rs && cross.index <= re) {
       const x = xOf(cross.index);
       ctx.globalAlpha = 0.9;
@@ -1146,131 +910,34 @@ export function KlineCanvas({
       if (cross.onBar || cross.future) vline(ctx, x, mainTop, plotBottom);
       if (cross.y <= mainBottom) {
         const y = clampNum(cross.y, mainTop, mainBottom);
-        hline(ctx, 0, plotW, y);
+        hline(ctx, 0, pw, y);
       }
       ctx.setLineDash([]);
       ctx.globalAlpha = 1;
     }
 
-    // ── 价格刻度 ──
-    // 右侧价格轴**不画固定档位的数字**（2026-11-15 用户）：这一列只留动态价签
-    // （最新价 / 极值 / 十字光标 / 划线价位牌）。
-    // **主图也没有横向网格线**（2026-12-03 用户：画布纯白，不要浅灰横条）——
-    // 于是主图的价位参照只剩上面那几枚浮动价签，屏幕上那几条价就是这三类读数。
-    // 副图的指标刻度不在此列，见下。
-
-    // 副图刻度：每块只取首尾两条，块本来就矮
-    //
-    // 与主图价签同一套：**右对齐、贴在画布右边缘**（右轴不再占一列）。刻度没有底牌，
-    // 所以淡淡的压在柱子上 —— 这也是币安 / TradingView 在窄屏上的取舍（读数优先于柱子）。
-    s.subPanes.forEach((pane, k) => {
-      const range = subRs[k];
-      const paneTop = mainBottom + k * gh.paneH + SUB_READOUT_H;
-      const paneH = gh.paneH - SUB_READOUT_H;
-      const ticks = gridLines(range, 2);
-      let lastTickY = -Infinity;
-      for (const value of ticks.length ? [ticks[0], ticks[ticks.length - 1]] : []) {
-        const y = yOf(toFraction(range, value), paneTop, paneH);
-        if (Math.abs(y - lastTickY) < AXIS_MIN_GAP) continue;
-        lastTickY = y;
-        ctx.textAlign = 'right';
-        ctx.fillText(
-          // 成交量与持仓量都是大额（几亿起步），走 K/M/B 缩写；其余指标的小数刻度照旧
-          pane.kind === 'VOLUME' || pane.kind === 'OI' ? formatCompact(value) : value.toFixed(2),
-          cssW - AXIS_GUTTER - 2,
-          y,
-        );
-        ctx.textAlign = 'left';
-      }
-    });
-
-    // ── 价格标（划线价牌 / 极值 / 最新价 / 十字光标）：全贴画布右缘、浮在图上，与线同高 ──
-    // 排在刻度之后，盖住同高刻度。
-    const drawBadge = (text: string, centerY: number, bg: string, fg: string) => {
-      const w = ctx.measureText(text).width + 8;
-      const h = 14;
-      const y = clampNum(centerY - h / 2, mainTop, Math.max(mainTop, mainBottom - h));
-      // **右对齐、贴在画布右边缘**（2026-11-21 用户：右轴不再占一列，价签浮在图表上）：
-      // 图形铺满整宽，牌子压在最右这几根蜡烛之上 —— 实底牌心保证读数照样清楚，
-      // 线（最新价 / 极值 / 划线）画到 `plotW` 也就是画布最右，末端自然被牌子盖住、看着是「接着」的。
-      const left = Math.max(0, cssW - AXIS_GUTTER - w);
-      ctx.fillStyle = bg;
-      roundRect(ctx, left, y, w, h, 3);
-      ctx.fillStyle = fg;
-      ctx.fillText(text, left + 5, y + h / 2 + 0.5);
-    };
-    // **不在可视区里的不画标** —— drawBadge 会把标夹到上下边缘，那会让一条屏外的线
-    // 看着像就在那个价上。
-    //
-    // 划线自己的价位牌也进这一列（2026-11-15 用户：不和其他价签分开放），颜色照旧跟着线：
-    // 选中黄底、告警红底、普通中性底，字色取与底色反差最大的那一档。
-    // **先画划线、后画行情读数** —— 同一高度时由极值 /
-    // 最新价 / 十字光标压在它上面（行情本身比用户的记号重要，且读数常常是同一个数）。
-    // 每条线单独显隐，见 `lineBadgeVisible`。
-    pl.forEach((line, index) => {
-      if (!lineBadgeVisible(line)) return;
-      const y = yOf(toFraction(mainR, line.price), mainTop, mh);
-      if (y < mainTop || y > mainBottom) return;
-      const picked = index === selPrice;
-      drawBadge(
-        priceText(line.price),
-        y,
-        picked ? p.line : line.alert ? p.down : p.plain,
-        picked ? p.onAccent : p.paper,
-      );
-    });
-    // 可见区间最高 / 最低的价签已不再走这一列（2026-12-05）：改为币安式 ——
-    // 极值蜡烛旁的短延长线 + 线尾图内标数，画法见上面「极值标」那段。
-    if (lastY >= mainTop && lastY <= mainBottom) {
-      // 价签与线同色（涨绿 / 跌红），一眼对得上「这条虚线说的是这个数」
-      drawBadge(priceText(last.close), lastY, lastColor, p.paper);
-    }
+    // ── 十字光标右缘价签（盖在底层画线价签/最新价价签之上，与原绘制顺序一致） ──
     if (cross && !crossHidden && cross.index >= rs && cross.index <= re && cross.y <= mainBottom) {
       const y = clampNum(cross.y, mainTop, mainBottom);
       const fraction = mh > 0 ? (y - mainTop) / mh : 0;
       const price = fromFraction(mainR, fraction);
-      if (Number.isFinite(price)) drawBadge(priceText(price), y, p.ink, p.paper);
+      if (Number.isFinite(price)) {
+        drawPriceBadge(ctx, formatLocaleNumber(price, dec), y, p.ink, p.paper, pw, mainTop, mainBottom);
+      }
     }
 
-    // ── 时间轴 ──
-    const minutes = minutesOf(iv) ?? 15;
-    const labelW = ctx.measureText(formatCandleTime(0, minutes)).width;
-    const minGap = labelW + TIME_LABEL_GAP;
-    const count = re - rs + 1;
-    const capacity = Math.max(1, Math.floor(plotW / minGap));
-    const step = Math.max(1, Math.ceil(count / Math.min(capacity, MAX_TIME_LABELS)));
-    const centers: number[] = [];
-    const times: number[] = [];
-    for (let i = rs; i <= re; i += step) {
-      const c = list[i];
-      if (!c) break;
-      centers.push(xOf(i));
-      times.push(c.timestamp);
-    }
-    ctx.fillStyle = p.label;
-    for (const placement of timeLabelPlacements(centers, labelW, plotW, minGap, 1)) {
-      ctx.fillText(
-        formatCandleTime(times[placement.index], minutes),
-        placement.leftPx,
-        plotBottom + TIME_AXIS_H / 2,
-      );
-    }
-
-    // ── 十字光标的日期标 ──
-    // 与横线的价格标成对：两条线各答一个问题（哪个时间 / 哪个价位），不必自己数到轴上去。
-    // 真实槽读那根蜡烛的开盘时间；**未来槽**按周期外推（`timeAtIndex` 在末根之外恒按
-    // `intervalMs` 延伸），文案加「预测」、底色换灰 —— 它说的不是已经走出来的行情。
-    // 画在时间轴刻度之后 —— 压住同位的刻度文字。
+    // ── 十字光标的日期标（时间轴刻度之上） ──
     if (cross && !crossHidden && (cross.onBar || cross.future) && cross.index >= rs && cross.index <= re) {
+      const ivMs = (minutesOf(modelRef.current.interval) ?? 15) * 60_000;
       const stamp = cross.future ? timeAtIndex(list, cross.index, ivMs) : list[cross.index]?.timestamp;
       if (stamp !== undefined && Number.isFinite(stamp)) {
+        const minutes = minutesOf(modelRef.current.interval) ?? 15;
         const text = cross.future
           ? `${PREDICT_PREFIX}${formatCandleTime(stamp, minutes)}`
           : formatCandleTime(stamp, minutes);
         const w = ctx.measureText(text).width + 8;
         const h = 14;
-        // 以竖线为心中、再夹进绘图区：贴着左右边缘时标会被切掉半个字
-        const x = clampNum(xOf(cross.index) - w / 2, 0, Math.max(0, plotW - w));
+        const x = clampNum(xOf(cross.index) - w / 2, 0, Math.max(0, pw - w));
         const y = plotBottom + (TIME_AXIS_H - h) / 2;
         ctx.fillStyle = cross.future ? p.label : p.ink;
         roundRect(ctx, x, y, w, h, 3);
@@ -1279,19 +946,40 @@ export function KlineCanvas({
       }
     }
 
-    // ── 读数（详情悬浮窗，2026-12-08 三次改版）──
-    // **Tab 成了总闸**：不按 Tab 一律不显示；按住 Tab 时悬停在哪根真实蜡烛列上读哪根，
-    // 没悬停（含悬停在右侧留白 / 未来槽——那里没有开高低收）读最新 K。判据的唯一出处
-    // 是 chartLayout.readoutSource，落位规则仍是同一块底板的 placeReadoutPlate。
-    // 悬停源锚点跟着指针走（只认横坐标、纵坐标不参与，2026-11-03 口径），
-    // 最新 K 源锚点钉在末根槽位与最新价上——平移出可视区也贴缘显示（落位规则夹回）。
-    // 底下垫一层 86% 纸色的圆角薄垫，压在蜡烛 / 布林线上也读得清 ——
-    // 无描边、无阴影，它是浮在图上的一块读数，不是卡片。副图读数（各副图左上角）
-    // **不跟这套总闸**：常驻显示（2026-12-08 用户拍板），始终读 idx。
+    // ── 水平线工具落点辅助线 + 右缘预览价签（2026-12-28） ──
+    // 只画横向虚线、不画竖线与日期标，落点价位跟手；画在顶层，移动只刷 overlay。
+    if (modelRef.current.tool === 'hline' && cross) {
+      const gy = hlineGuideY(cross.y, mainTop, mainBottom);
+      if (gy !== null) {
+        ctx.save();
+        ctx.strokeStyle = p.line;
+        ctx.lineWidth = W_LINE;
+        ctx.setLineDash(DRAW_DASH);
+        hline(ctx, 0, pw, gy);
+        ctx.setLineDash([]);
+        ctx.restore();
+        const price = mh > 0 ? fromFraction(mainR, (gy - mainTop) / mh) : NaN;
+        if (Number.isFinite(price)) {
+          drawPriceBadge(ctx, formatLocaleNumber(price, dec), gy, p.line, p.onAccent, pw, mainTop, mainBottom);
+        }
+      }
+    }
+
+    // ── 水平线临时价位牌：选中或按住拖动时亮右缘高亮价签（平时尊重 showBadge，不常驻） ──
+    const modelSel = modelRef.current.selection;
+    const selPriceIdx = modelSel?.kind === 'price' ? modelSel.index : -1;
+    const dragPriceIdx = priceDragIndexRef.current;
+    modelRef.current.priceLines.forEach((line, index) => {
+      if (!priceLineTransientBadge({ selected: index === selPriceIdx, dragging: index === dragPriceIdx })) return;
+      const y = yOf(toFraction(mainR, line.price), mainTop, mh);
+      if (y < mainTop || y > mainBottom) return;
+      drawPriceBadge(ctx, formatLocaleNumber(line.price, dec), y, p.line, p.onAccent, pw, mainTop, mainBottom);
+    });
+
+    // ── 主图 Tab 详情悬浮牌 + 副图常驻读数 ──
     const source = readoutSource(tabHeldRef.current, cross, rs, re, n);
-    // K 线详情**一个数据一行**（2026-12-05 用户）：时间 / 开 / 高 / 低 / 收 / 较上根
-    // 各占一行，不再挤成一长条 —— candleRowSegments 本来就一段一色，拆行后配色原样保留。
     const idx = source === 'hover' && cross ? clampNum(cross.index, 0, n - 1) : n - 1;
+    const minutes = minutesOf(modelRef.current.interval) ?? 15;
     const rows: TextSegment[][] = candleRowSegments(list[idx], list[idx - 1], dec, minutes, p).map(
       (seg) => [seg],
     );
@@ -1307,25 +995,22 @@ export function KlineCanvas({
     const padY = READOUT_PAD / 2;
     const plateW = Math.min(
       Math.max(...rows.map((row) => textSegmentsWidth(ctx, row))) + padX * 2,
-      plotW - (READOUT_X - padX) * 2,
+      pw - (READOUT_X - padX) * 2,
     );
     const plateH = padY * 2 + READOUT_LINE * rows.length;
     const plateAnchor =
       source === 'hover' && cross
         ? { x: xOf(cross.index), y: clampNum(cross.y, mainTop, plotBottom) }
         : source === 'latest'
-          ? // Tab 锚最新 K：x 取末根槽位（平移出可视区时由落位规则夹回边缘），
-            // y 取最新价——牌子大体悬在最新蜡烛 / 最新价虚线旁边
-            { x: xOf(n - 1), y: clampNum(lastY, mainTop, plotBottom) }
+          ? { x: xOf(n - 1), y: clampNum(yOf(toFraction(mainR, list[n - 1].close), mainTop, mh), mainTop, plotBottom) }
           : null;
     if (plateAnchor) {
       const pos = placeReadoutPlate(plateAnchor.x, plateAnchor.y, plateW, plateH, {
-        plotW,
+        plotW: pw,
         top: mainTop,
         bottom: plotBottom,
       });
       const textX = pos.x + padX;
-
       ctx.save();
       ctx.beginPath();
       ctx.rect(pos.x, pos.y, plateW, plateH);
@@ -1348,11 +1033,394 @@ export function KlineCanvas({
         p,
       );
     });
+  }, []);
 
-    // ── 「复位」小标 ──
-    // 视角一旦被调离默认取景就没法从图上看出来（刻度拖远了 / 往前翻到历史里），
-    // 点它 = `resetView`：横纵缩放回默认 + 回到最新价。
-    // 放绘图区**左下角**：右侧压着最新一根蜡烛、顶部压着读数带，左下角信息密度最低。
+  /**
+   * 底层静态/视窗层：骨架、K 线、均线、画线与把手、最新价与极值、副图图形与刻度、
+   * 右缘画线价签/最新价签、时间刻度、复位小标。画完存下几何快照并顺带刷一次顶层。
+   */
+  const draw = useCallback(() => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    const env = setupCtx(canvas);
+    if (!env) return;
+    const { ctx, cssW, cssH, dpr } = env;
+    const {
+      series: s, heights: gh, interval: iv, tickSize: ts,
+      priceLines: pl, trendLines: tl, linesLocked: lock, selection: sel,
+    } = modelRef.current;
+    const mh = gh.mainH;
+    const list = s.candles;
+    const n = list.length;
+    const plotW = Math.max(1, cssW);
+    const p = readPalette();
+
+    if (n === 0) {
+      drawSkeleton(ctx, p, plotW, gh, s.subPanes.length);
+      frameGeomRef.current = null;
+      badgeRef.current = null;
+      displayBaseRef.current = null;
+      if (overlayRef.current) {
+        const oc = overlayRef.current.getContext('2d');
+        oc?.clearRect(0, 0, overlayRef.current.width, overlayRef.current.height);
+      }
+      return;
+    }
+
+    const vp = clampViewport(vpRef.current, n);
+    const [ws, we] = dataWindow(vpRef.current, n);
+    const autoR = mainRange(s, ws, we);
+
+    // 纵向基准优先级：拖拽冻结 > 缩放平滑（尾程未收敛时） > 精确自动量程。
+    const nowTs = performance.now();
+    let rangeBase: Range;
+    let subRs: Range[] = s.subPanes.map((pane) => subRange(pane, ws, we));
+    if (panBaseRef.current) {
+      rangeBase = panBaseRef.current;
+      clearRangeEase();
+    } else if (rangeEaseActiveRef.current || rangeEaseRef.current) {
+      const dtMs = rangeLastTsRef.current > 0 ? clampNum(nowTs - rangeLastTsRef.current, 0, 100) : 16.7;
+      rangeLastTsRef.current = nowTs;
+      const nextR = approachRange(rangeEaseRef.current, autoR, dtMs, RANGE_TAU_MS);
+      rangeEaseRef.current = nextR;
+      subRs = s.subPanes.map((pane) => {
+        const prevSub = subRangeEaseRef.current.get(pane.kind) ?? null;
+        const nextSub = approachRange(prevSub, subRange(pane, ws, we), dtMs, RANGE_TAU_MS);
+        subRangeEaseRef.current.set(pane.kind, nextSub);
+        return nextSub;
+      });
+      if (!zoomActiveRef.current && rangeSettled(nextR, autoR)) {
+        clearRangeEase();
+        rangeBase = autoR;
+        subRs = s.subPanes.map((pane) => subRange(pane, ws, we));
+      } else {
+        rangeBase = nextR;
+      }
+    } else {
+      rangeBase = autoR;
+      rangeLastTsRef.current = nowTs;
+    }
+    displayBaseRef.current = rangeBase;
+    const mainR = priceRange(rangeBase, priceRef.current);
+
+    // 运动帧（缩放弹簧活动 / 纵向尾程未收敛 / 拖拽中）用浮点直出不吸附；停稳帧恢复整数网格+奇数宽对齐。
+    const isMotion =
+      zoomActiveRef.current || rangeEaseActiveRef.current || dragActiveRef.current;
+
+    let hiIdx = -1;
+    let loIdx = -1;
+    for (let i = ws; i <= we; i++) {
+      const c = list[i];
+      if (!c) continue;
+      if (hiIdx < 0 || c.high >= list[hiIdx].high) hiIdx = i;
+      if (loIdx < 0 || c.low <= list[loIdx].low) loIdx = i;
+    }
+    const extremes: { index: number; price: number }[] = [];
+    if (hiIdx >= 0) extremes.push({ index: hiIdx, price: list[hiIdx].high });
+    if (loIdx >= 0) extremes.push({ index: loIdx, price: list[loIdx].low });
+
+    const [rs, re] = plotRange(vpRef.current, n);
+    const start = plotStart(vpRef.current, n);
+    const slot = plotW / Math.max(1, vp.visibleBars);
+    const xOf = (i: number) => (i - start + 0.5) * slot;
+    const yOf = (fraction: number, top: number, height: number) => top + fraction * height;
+    const bodyRect = (x: number) => (isMotion ? floatBodyRect(x, slot) : candleBodyRect(x, slot, dpr));
+    const dec = decimalsFor(ts);
+    const priceText = (price: number) => formatLocaleNumber(price, dec);
+    const ivMs = (minutesOf(iv) ?? 15) * 60_000;
+
+    const mainRect = { left: 0, top: gh.mainTop, right: plotW, bottom: gh.mainBottom };
+    const mainTop = gh.mainTop;
+    const mainBottom = gh.mainBottom;
+    const plotBottom = mainBottom + gh.subPanesH;
+    const families = overlayFamilies(s);
+
+    const infiniteLine = (fromX: number, fromY: number, toX: number, toY: number) => {
+      const seg = clipLineToRect(fromX, fromY, toX, toY, mainRect);
+      if (!seg) return;
+      ctx.beginPath();
+      ctx.moveTo(seg.x1, seg.y1);
+      ctx.lineTo(seg.x2, seg.y2);
+      ctx.stroke();
+    };
+
+    // ── 主图：蜡烛 + 均线 ──
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(0, mainTop, plotW, mh);
+    ctx.clip();
+
+    // 影线按涨跌色合批成 2 次 stroke（旧实现每根影线一次 beginPath/stroke，600 根=600 次调用）。
+    ctx.lineWidth = 1;
+    for (const up of [true, false]) {
+      ctx.strokeStyle = up ? p.up : p.down;
+      ctx.fillStyle = up ? p.up : p.down;
+      ctx.beginPath();
+      for (let i = rs; i <= re; i++) {
+        const c = list[i];
+        if (!c || c.close >= c.open !== up) continue;
+        const x = xOf(i);
+        if (x < -1 || x > plotW + 1) continue;
+        const highY = yOf(toFraction(mainR, c.high), mainTop, mh);
+        const lowY = yOf(toFraction(mainR, c.low), mainTop, mh);
+        const wx = isMotion ? x : Math.round(x) + 0.5;
+        ctx.moveTo(wx, Math.min(highY, lowY));
+        ctx.lineTo(wx, Math.max(highY, lowY));
+      }
+      ctx.stroke();
+      if (slot >= 1.5) {
+        for (let i = rs; i <= re; i++) {
+          const c = list[i];
+          if (!c || c.close >= c.open !== up) continue;
+          const x = xOf(i);
+          if (x < -1 || x > plotW + 1) continue;
+          const openY = yOf(toFraction(mainR, c.open), mainTop, mh);
+          const closeY = yOf(toFraction(mainR, c.close), mainTop, mh);
+          const { left, w } = bodyRect(x);
+          const topY = isMotion ? Math.min(openY, closeY) : Math.round(Math.min(openY, closeY));
+          ctx.fillRect(left, topY, w, Math.max(1, Math.abs(closeY - openY)));
+        }
+      }
+    }
+
+    ctx.lineWidth = W_LINE;
+    ctx.lineJoin = 'round';
+    ctx.lineCap = 'round';
+    for (const line of s.overlayLines) {
+      ctx.strokeStyle = roleColor(line.role, p);
+      strokeLine(ctx, line.values, rs, re, xOf, (i) =>
+        yOf(toFraction(mainR, line.values[i]), mainTop, mh),
+      );
+    }
+
+    ctx.setLineDash([]);
+    const noteChips: { text: string; x: number; y: number; fg: string; bg: string }[] = [];
+    const selTrend = sel?.kind === 'trend' ? sel.index : -1;
+    const selPrice = sel?.kind === 'price' ? sel.index : -1;
+    if (pl.length > 0) {
+      pl.forEach((line, index) => {
+        const y = yOf(toFraction(mainR, line.price), mainTop, mh);
+        if (y < mainTop || y > mainBottom) return;
+        const picked = index === selPrice;
+        const color = picked ? p.line : line.alert ? p.down : p.plain;
+        ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
+        ctx.strokeStyle = color;
+        ctx.lineWidth = W_LINE;
+        hline(ctx, 0, plotW, y);
+        ctx.setLineDash([]);
+        if (line.note) {
+          noteChips.push({
+            text: line.note,
+            x: 8,
+            y,
+            fg: picked ? p.onAccent : p.paper,
+            bg: color,
+          });
+        }
+      });
+    }
+
+    ctx.strokeStyle = p.line;
+    ctx.lineWidth = W_LINE;
+    tl.forEach((line, index) => {
+      const a = anchorPx(line.a, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
+      const b = anchorPx(line.b, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
+      const picked = index === selTrend;
+      const color = picked ? p.line : p.plain;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = W_LINE;
+      ctx.setLineDash(line.dashed !== false ? DRAW_DASH : []);
+      infiniteLine(a.x, a.y, b.x, b.y);
+      ctx.setLineDash([]);
+      if (!line.note) return;
+      const inView = (pt: { x: number; y: number }) =>
+        pt.x >= 0 && pt.x <= plotW && pt.y >= mainTop && pt.y <= mainBottom;
+      const spot = inView(a) ? a : inView(b) ? b : null;
+      if (!spot) return;
+      noteChips.push({
+        text: line.note,
+        x: spot.x + 8,
+        y: spot.y,
+        fg: picked ? p.onAccent : p.paper,
+        bg: color,
+      });
+    });
+    ctx.lineWidth = W_LINE;
+    const selectedTrend = selTrend >= 0 ? tl[selTrend] : undefined;
+    if (!lock && selectedTrend) {
+      for (const anchor of [selectedTrend.a, selectedTrend.b]) {
+        const pt = anchorPx(anchor, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
+        drawTrendHandle(ctx, pt.x, pt.y, p, mainTop, mainBottom, plotW);
+      }
+    }
+
+    const pending = pendingRef.current;
+    if (pending) {
+      const a = anchorPx(pending.a, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
+      if (pending.to) {
+        const b = anchorPx(pending.to, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
+        infiniteLine(a.x, a.y, b.x, b.y);
+      }
+      drawTrendHandle(ctx, a.x, a.y, p, mainTop, mainBottom, plotW);
+    }
+
+    const last = list[n - 1];
+    const lastY = yOf(toFraction(mainR, last.close), mainTop, mh);
+    const lastColor = last.close >= last.open ? p.up : p.down;
+    if (lastY >= mainTop && lastY <= mainBottom) {
+      ctx.strokeStyle = lastColor;
+      ctx.lineWidth = W_LINE;
+      ctx.setLineDash(LAST_PRICE_DASH);
+      hline(ctx, 0, plotW, lastY);
+      ctx.setLineDash([]);
+    }
+
+    const EXT_LINE_LEN = 28;
+    const drawExtreme = (index: number, price: number) => {
+      const y = yOf(toFraction(mainR, price), mainTop, mh);
+      if (y < mainTop || y > mainBottom) return;
+      const x0 = Math.max(0, xOf(index));
+      const text = priceText(price);
+      const tw = ctx.measureText(text).width;
+      const x1 = Math.max(x0 + 2, Math.min(x0 + EXT_LINE_LEN, plotW - tw - 8));
+      ctx.globalAlpha = 0.5;
+      ctx.strokeStyle = p.label;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([2, 3]);
+      hline(ctx, x0, x1, y);
+      ctx.setLineDash([]);
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = p.label;
+      ctx.fillText(text, x1 + 4, y);
+    };
+    for (const mark of extremes) drawExtreme(mark.index, mark.price);
+
+    for (const chip of noteChips) {
+      drawLineNote(ctx, chip.text, chip.x, chip.y, chip.fg, chip.bg, plotW, mainTop, mainBottom);
+    }
+    ctx.restore();
+
+    // ── 副图：分隔线 + 零轴 + 柱 + 线 + 刻度 ──
+    s.subPanes.forEach((pane, k) => {
+      const paneTop = mainBottom + k * gh.paneH + SUB_READOUT_H;
+      const paneH = gh.paneH - SUB_READOUT_H;
+      const range = subRs[k];
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, paneTop, plotW, paneH);
+      ctx.clip();
+      ctx.strokeStyle = p.grid;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([]);
+      hline(ctx, 0, plotW, paneTop);
+      if (range.low < 0 && range.high > 0) {
+        hline(ctx, 0, plotW, yOf(toFraction(range, 0), paneTop, paneH));
+      }
+      if (pane.bars) {
+        const zero = yOf(toFraction(range, clampNum(0, range.low, range.high)), paneTop, paneH);
+        ctx.globalAlpha = 0.55;
+        ctx.fillStyle = p.up;
+        // 量柱按颜色分两批画，减少 fillStyle 切换
+        for (const up of [true, false]) {
+          ctx.fillStyle = up ? p.up : p.down;
+          for (let i = rs; i <= re; i++) {
+            const value = pane.bars[i];
+            if (value === undefined || Number.isNaN(value)) continue;
+            const c = list[i];
+            if (!!c && c.close >= c.open !== up) continue;
+            const x = xOf(i);
+            if (x < -1 || x > plotW + 1) continue;
+            const y = yOf(toFraction(range, value), paneTop, paneH);
+            const { left, w } = bodyRect(x);
+            const topY = isMotion ? Math.min(y, zero) : Math.round(Math.min(y, zero));
+            ctx.fillRect(left, topY, w, Math.max(1, Math.abs(zero - y)));
+          }
+        }
+        ctx.globalAlpha = 1;
+      }
+      ctx.lineWidth = W_LINE;
+      for (const line of pane.lines) {
+        ctx.strokeStyle = roleColor(line.role, p);
+        strokeLine(ctx, line.values, rs, re, xOf, (i) =>
+          yOf(toFraction(range, line.values[i]), paneTop, paneH),
+        );
+      }
+      ctx.restore();
+    });
+
+    const plotBottomAll = plotBottom;
+
+    // 副图刻度（右缘贴边）
+    s.subPanes.forEach((pane, k) => {
+      const range = subRs[k];
+      const paneTop = mainBottom + k * gh.paneH + SUB_READOUT_H;
+      const paneH = gh.paneH - SUB_READOUT_H;
+      const ticks = gridLines(range, 2);
+      let lastTickY = -Infinity;
+      for (const value of ticks.length ? [ticks[0], ticks[ticks.length - 1]] : []) {
+        const y = yOf(toFraction(range, value), paneTop, paneH);
+        if (Math.abs(y - lastTickY) < AXIS_MIN_GAP) continue;
+        lastTickY = y;
+        ctx.textAlign = 'right';
+        ctx.fillText(
+          pane.kind === 'VOLUME' || pane.kind === 'OI' ? formatCompact(value) : value.toFixed(2),
+          plotW - AXIS_GUTTER - 2,
+          y,
+        );
+        ctx.textAlign = 'left';
+      }
+    });
+
+    // 画线价签与最新价签（十字价签在顶层）
+    const drawBaseBadge = (text: string, centerY: number, bg: string, fg: string) =>
+      drawPriceBadge(ctx, text, centerY, bg, fg, plotW, mainTop, mainBottom);
+    pl.forEach((line, index) => {
+      // 选中/拖动态的临时价位牌改由顶层 overlay 画（跟手且不脏底层）；开了常驻价签的照旧画在底层
+      if (
+        !lineBadgeVisible(line) ||
+        priceLineTransientBadge({ selected: index === selPrice, dragging: index === priceDragIndexRef.current })
+      ) {
+        return;
+      }
+      const y = yOf(toFraction(mainR, line.price), mainTop, mh);
+      if (y < mainTop || y > mainBottom) return;
+      const picked = index === selPrice;
+      drawBaseBadge(
+        priceText(line.price),
+        y,
+        picked ? p.line : line.alert ? p.down : p.plain,
+        picked ? p.onAccent : p.paper,
+      );
+    });
+    if (lastY >= mainTop && lastY <= mainBottom) {
+      drawBaseBadge(priceText(last.close), lastY, lastColor, p.paper);
+    }
+
+    // ── 时间轴刻度 ──
+    const minutes = minutesOf(iv) ?? 15;
+    const labelW = ctx.measureText(formatCandleTime(0, minutes)).width;
+    const minGap = labelW + TIME_LABEL_GAP;
+    const count = re - rs + 1;
+    const capacity = Math.max(1, Math.floor(plotW / minGap));
+    const step = Math.max(1, Math.ceil(count / Math.min(capacity, MAX_TIME_LABELS)));
+    const centers: number[] = [];
+    const times: number[] = [];
+    for (let i = rs; i <= re; i += step) {
+      const c = list[i];
+      if (!c) break;
+      centers.push(xOf(i));
+      times.push(c.timestamp);
+    }
+    ctx.fillStyle = p.label;
+    for (const placement of timeLabelPlacements(centers, labelW, plotW, minGap, 1)) {
+      ctx.fillText(
+        formatCandleTime(times[placement.index], minutes),
+        placement.leftPx,
+        plotBottomAll + TIME_AXIS_H / 2,
+      );
+    }
+
+    // ── 复位小标 ──
     if (priceAdjusted(priceRef.current) || viewportAdjusted(vpRef.current)) {
       const w = ctx.measureText(RESET_BADGE_TEXT).width + 12;
       const x = 6;
@@ -1366,13 +1434,13 @@ export function KlineCanvas({
       badgeRef.current = null;
     }
 
-    // ── 视窗落定 → 判一次要不要更早的历史 ──
-    // 挂在重画的尾巴而不是散在 wheel / pointermove 里：所有改变视窗的路径最终都会走到
-    // 这里（滚轮缩放、拖动平移、点「复位」小标、容器尺寸变化、恢复上次视角），
-    // 少一处就少一条补页入口 —— 「一直缩小不刷新」正是漏在这类入口上。
-    // 判据本身很便宜（几次浮点比较），真发不发请求由 ChartView 的门闸决定。
+    frameGeomRef.current = {
+      cssW, cssH, dpr, plotW, plotBottom: plotBottomAll, mainTop, mainBottom, mh,
+      gh, rs, re, dec, families, mainR, xOf,
+    };
+    drawOverlay();
     reportOlder();
-  }, [reportOlder]);
+  }, [reportOlder, drawOverlay, clearRangeEase]);
 
   /**
    * 视角落盘：拖拽松手、复位这类「一次性动作」立即写；滚轮连续缩放走防抖
@@ -1473,8 +1541,11 @@ export function KlineCanvas({
     crossRef.current = null;
     pendingRef.current = null;
     panBaseRef.current = null;
+    priceDragIndexRef.current = null;
+    stopZoom();
+    clearRangeEase();
     draw();
-  }, [symbolKey, interval, draw]);
+  }, [symbolKey, interval, draw, stopZoom, clearRangeEase]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -1559,7 +1630,7 @@ export function KlineCanvas({
      * 纵向意图的换算基准：手势期间取冻结值，其余时候取自动量程（与 draw 同源）。
      * 手势中若仍跟着窗口变，`pricePan` 会被反复重新钳，拖拽手感会逐帧漂。
      */
-    const currentBase = () => panBaseRef.current ?? autoBase();
+    const currentBase = () => panBaseRef.current ?? displayBaseRef.current ?? autoBase();
 
     /** 当帧**真正画出来**的价格量程：自动量程 + 用户的缩放/平移意图（与 draw 同源）。 */
     const currentMainRange = () => priceRange(currentBase(), priceRef.current);
@@ -1665,60 +1736,87 @@ export function KlineCanvas({
       });
 
     /**
-     * 滚轮缩放动画的逐帧步进：把 pending 里累计的目标倍率按**对数行程的 18%/帧**
-     * 消耗（指数趋近，见 chartMath `ZOOM_EASE`）。普通鼠标一格攒下 ~11% 的倍率，
-     * 60fps 下摊成 ~12 帧（~200ms），慢滚时相邻格的动画首尾相接、肉眼连续流动；
-     * 连滚时每格继续往 pending 里累，动画一直接得上。
-     * 行程走完（残量 ≤1.2%，肉眼不可辨）就把残量一次应用到位、停表并立即落盘终态。
-     * 步进数学抽在 chartMath `zoomAnimStep`（纯函数，校验脚本直跑同源逻辑）。
+     * 缩放弹簧逐帧推进：横轴与纵轴各自消费自己的对数行程 `logDelta`。
+     * 弹簧都停稳且纵向量程平滑收敛后退出 rAF，并立即把终态落盘一次。
      */
-    const stepZoomAnim = () => {
-      const a = zoomAnimRef.current;
+    const stepZoomFrame = (ts: number) => {
+      const a = zoomRef.current;
       a.raf = 0;
-      const n = modelRef.current.series.candles.length;
-      const step = zoomAnimStep(a.pending);
-      if (a.axis === 'price') {
-        priceRef.current = zoomPriceView(priceRef.current, step, currentBase());
-      } else {
-        vpRef.current = zoomViewport(vpRef.current, step, a.anchor, n);
+      const dtMs = a.lastTs > 0 ? clampNum(ts - a.lastTs, 1, 100) : 1000 / 60;
+      a.lastTs = ts;
+
+      if (a.bars.active) {
+        const r = stepZoomSpring(a.bars, dtMs);
+        a.bars = { x: r.x, v: r.v, target: r.target, active: r.active };
+        const n = modelRef.current.series.candles.length;
+        if (n > 0 && r.logDelta !== 0) {
+          const prevVis = vpRef.current.visibleBars;
+          vpRef.current = zoomViewport(vpRef.current, Math.exp(r.logDelta), a.anchor, n);
+          const minVis = clampViewport({ visibleBars: 0, rightOffset: 0 }, n).visibleBars;
+          // 撞到可见根数硬上限/下限时清掉弹簧剩余行程，避免「顶到墙后往回滚先走一段死行程」
+          const stuckLow = r.logDelta < 0 && prevVis <= minVis + 1e-6 && vpRef.current.visibleBars >= prevVis - 1e-9;
+          const stuckHigh = r.logDelta > 0 && prevVis >= MAX_BARS - 1e-6 && vpRef.current.visibleBars <= prevVis + 1e-9;
+          if (stuckLow || stuckHigh) {
+            a.bars.target = a.bars.x;
+            a.bars.v = 0;
+            a.bars.active = false;
+          }
+        }
+        // 横向缩放开启纵向自动量程平滑追踪（冻结拖拽期除外）
+        if (!panBaseRef.current) rangeEaseActiveRef.current = true;
       }
-      a.pending = clampNum(a.pending / step, 1 / 64, 64);
+
+      if (a.price.active) {
+        const r = stepZoomSpring(a.price, dtMs);
+        a.price = { x: r.x, v: r.v, target: r.target, active: r.active };
+        priceRef.current = zoomPriceView(priceRef.current, Math.exp(r.logDelta), currentBase());
+      }
+
+      zoomActiveRef.current = a.bars.active || a.price.active;
       draw();
-      if (a.pending === 1) {
-        persistView(); // 行程走完，终态立即落盘
-        return;
+      if (a.bars.active || a.price.active || rangeEaseActiveRef.current) {
+        persistView(true);
+        a.raf = requestAnimationFrame(stepZoomFrame);
+      } else {
+        a.lastTs = 0;
+        zoomActiveRef.current = false;
+        persistView();
       }
-      persistView(true); // 进行中走防抖，停手才写 localStorage
-      a.raf = requestAnimationFrame(stepZoomAnim);
     };
 
     /**
      * 滚轮缩放：默认横轴（时间窗），Shift 改成纵轴（价格量程）。
-     * 纵轴这一支与纵向拖拽共用同一套意图量与钳制，方向对齐「向上滚 = 放大」。
-     *
-     * 事件里只做两件事：把本格倍率累进 `zoomAnimRef.pending`（不直接应用 —— 直接应用
-     * 就是每格 16% 的瞬跳，「一顿一顿」正出在这）、然后确保动画循环在跑。
-     *
-     * 落点在副图上一概不响应（`preventDefault` 仍要做：否则浏览器会去滚
-     * `.chart-scroll`，整块画布连着主图一起挪走，那就还是「主图变动了」）。
+     * 事件只把归一后的对数增量累进对应轴的弹簧目标 `target`（不直接改位置），
+     * 连滚自动叠加；滚动途中切换 Shift 时收掉另一轴的剩余行程，杜绝串轴。
      */
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const { rect, plotW } = geom();
       if (belowMain(e.clientY - rect.top)) return;
       crossRef.current = null;
-      // Blink 在把 Shift+滚轮交给页面之前已经把两个轴换过（垂直滚变成了横向 delta），
-      // 所以哪个轴有值用哪个，符号不变；Firefox 不换轴，走 deltaY 那一支。
-      const delta = e.deltaY !== 0 ? e.deltaY : e.deltaX;
-      const a = zoomAnimRef.current;
-      a.pending = clampNum(a.pending * Math.exp(delta * ZOOM_WHEEL_SENS), 1 / 64, 64);
+      const a = zoomRef.current;
+      const mainH = modelRef.current.heights.mainH || rect.height || 1;
+      const deltaLog = wheelDeltaLog(e, mainH);
+      const stopOther = (other: AxisSpring) => {
+        other.target = other.x;
+        other.v = 0;
+        other.active = false;
+      };
       if (e.shiftKey) {
-        a.axis = 'price';
+        stopOther(a.bars);
+        a.price.target = clampNum(a.price.target + deltaLog, a.price.x - 2.5, a.price.x + 2.5);
+        a.price.active = true;
       } else {
-        a.axis = 'bars';
+        stopOther(a.price);
+        a.bars.target = clampNum(a.bars.target + deltaLog, a.bars.x - 2.5, a.bars.x + 2.5);
+        a.bars.active = true;
         a.anchor = clampNum((e.clientX - rect.left) / plotW, 0, 1);
       }
-      if (!a.raf) a.raf = requestAnimationFrame(stepZoomAnim);
+      zoomActiveRef.current = true;
+      if (!a.raf) {
+        a.lastTs = 0;
+        a.raf = requestAnimationFrame(stepZoomFrame);
+      }
     };
 
     /** 复位小标被点到就走 [resetView]，不进入拖拽。 */
@@ -1738,6 +1836,8 @@ export function KlineCanvas({
      * 改完立即落盘 —— 缩放是持久化偏好，不写回的话切个周期旧缩放又被带回来。
      */
     const resetView = () => {
+      stopZoom();
+      clearRangeEase();
       vpRef.current = initialViewport();
       priceRef.current = initialPriceView();
       persistView();
@@ -1834,6 +1934,7 @@ export function KlineCanvas({
             return;
           }
           mode = 'trend-anchor';
+          dragActiveRef.current = true;
           grabIndex = handle.index;
           grabEnd = handle.end;
           crossRef.current = null;
@@ -1856,6 +1957,7 @@ export function KlineCanvas({
           && findTrendBodyGrab([selBody], { left: 0, top, right: plotW, bottom }, x, y) === 0
         ) {
           mode = 'trend-body';
+          dragActiveRef.current = true;
           grabIndex = selIndex;
           grabLastX = x;
           grabLastY = y;
@@ -1881,6 +1983,8 @@ export function KlineCanvas({
             if (!priceSelected) selectOnly({ kind: 'price', index: priceHit });
             else {
               mode = 'line';
+          dragActiveRef.current = true;
+              priceDragIndexRef.current = priceHit;
               grabIndex = priceHit;
               // 抓取带有 8px，指针未必正压在线心：记下「线比指尖高多少价」，逐帧加回去 ——
               // 线只跟位移走，不会在第一帧跳到指针上。
@@ -1905,6 +2009,7 @@ export function KlineCanvas({
       // 副图与时间轴：只读区，不参与拖拽
       if (belowMain(y)) return;
       mode = 'pan';
+          dragActiveRef.current = true;
       axis = null;
       accumX = 0;
       accumY = 0;
@@ -2032,7 +2137,7 @@ export function KlineCanvas({
       // 与改动前同口径：只要序列非空就留住十字光标（价格轴列上只有横线 + 价签，
       // 左侧未加载的空白里读价也合理）；竖线只由 `onBar` / `future` 决定。
       crossRef.current = n > 0 && Number.isFinite(rawBar) ? { index, y, onBar, future } : null;
-      draw();
+      drawOverlay();
     };
 
     const endDrag = () => {
@@ -2041,6 +2146,8 @@ export function KlineCanvas({
       const frozenBase = panBaseRef.current;
       mode = 'none';
       axis = null;
+      dragActiveRef.current = false;
+      priceDragIndexRef.current = null;
       panBaseRef.current = null;
       grabIndex = -1;
       if (pointerId !== null && canvas.hasPointerCapture(pointerId)) {
@@ -2063,7 +2170,7 @@ export function KlineCanvas({
       if (mode !== 'none') return;
       crossRef.current = null;
       applyCursor(canvas, '');
-      draw();
+      drawOverlay();
     };
 
     /**
@@ -2126,20 +2233,20 @@ export function KlineCanvas({
       // keydown 按住会连发，置过位就不用再重画
       if (!tabHeldRef.current) {
         tabHeldRef.current = true;
-        draw();
+        drawOverlay();
       }
     };
 
     const onKeyUp = (e: KeyboardEvent) => {
       if (e.key !== 'Tab' || !tabHeldRef.current) return;
       tabHeldRef.current = false;
-      draw();
+      drawOverlay();
     };
 
     const onBlur = () => {
       if (!tabHeldRef.current) return;
       tabHeldRef.current = false;
-      draw();
+      drawOverlay();
     };
 
     /**
@@ -2189,16 +2296,24 @@ export function KlineCanvas({
       document.removeEventListener('keydown', onKeyDown);
       document.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
-      // 滚轮缩放动画可能还挂着：卸载时停掉，别让 rAF 回调摸已卸载的闭包
-      cancelAnimationFrame(zoomAnimRef.current.raf);
-      zoomAnimRef.current.raf = 0;
+      // 卸载时停掉缩放 rAF，别让回调摸已卸载闭包
+      stopZoom();
+      dragActiveRef.current = false;
     };
-  }, [draw, persistView, reportOlder, repinPriceAfterPan]);
+  }, [draw, drawOverlay, persistView, repinPriceAfterPan, stopZoom, clearRangeEase]);
 
   return (
     <div className="chart-stage">
       <div className="chart-scroll" ref={wrapRef}>
-        <canvas className="chart-canvas" ref={canvasRef} style={{ height: totalH }} />
+        <div className="chart-stack" style={{ height: totalH }}>
+          <canvas className="chart-canvas" ref={canvasRef} style={{ height: totalH }} />
+          <canvas
+            className="chart-canvas-overlay"
+            ref={overlayRef}
+            style={{ height: totalH }}
+            aria-hidden="true"
+          />
+        </div>
       </div>
       {/* 遮罩层压在画布上（`.chart-stage` 是定位容器）：底下的骨架网格透得出来，
           转圈与「加载中」说明这是在取数、不是没有数据。它同时也挡住画布的手势 ——
@@ -2214,11 +2329,7 @@ export function KlineCanvas({
 }
 
 function readoutNumber(value: number | undefined, decimals: number): string {
-  if (value === undefined || Number.isNaN(value)) return '--';
-  return value.toLocaleString('en-US', {
-    minimumFractionDigits: decimals,
-    maximumFractionDigits: decimals,
-  });
+  return formatLocaleNumber(value, decimals);
 }
 
 /** 读数里的一段：文本 + 已解析好的颜色（悬浮读数绘制与量宽共用同一份）。 */

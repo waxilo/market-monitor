@@ -123,6 +123,23 @@ export function lineBadgeVisible(line: PriceLine): boolean {
   return line.showBadge === true;
 }
 
+/**
+ * 水平线工具悬停时的辅助线落点 y（2026-12-28 用户「画水平线没有辅助线」）：
+ * 只在主图区间内给预览线；越出主图或读到坏值返回 `null`（不画悬空横线、不报假价）。
+ */
+export function hlineGuideY(crossY: number, mainTop: number, mainBottom: number): number | null {
+  if (!Number.isFinite(crossY) || crossY < mainTop || crossY > mainBottom) return null;
+  return crossY;
+}
+
+/**
+ * 临时亮一下的右缘价位牌：**拖动中或选中中**必须亮牌（否则按住拖线看不到价等于盲拖），
+ * 松手且取消选中后回到 `lineBadgeVisible`（默认不挂常驻价签）。
+ */
+export function priceLineTransientBadge(opts: { selected: boolean; dragging: boolean }): boolean {
+  return opts.selected || opts.dragging;
+}
+
 /** 读一份价目表：坏数据一律丢弃而不是抛错 —— 它是用户右键点出来的，重建成本极低。 */
 export function parseLineStore(raw: string | null): LineStore {
   if (!raw) return {};

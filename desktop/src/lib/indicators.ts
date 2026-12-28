@@ -160,3 +160,164 @@ export function kdj(
   }
   return { k, d, j };
 }
+
+/* ── 末根增量递推（实时 tick 只改最后一根 K 线时，免全量重算）─────────────────
+ * 公式与上面的全量函数逐字同源：递推项从 index-1 的已算状态推一根，窗口项只取末尾 period 根。
+ * 历史下标 0..index-1 的输入未变 ⇒ 它们的指标值严格不变，只需更新 index 一项。
+ */
+
+/** 单个下标的 SMA（窗口求和，与 `sma` 种子同口径）。 */
+export function smaAt(input: number[], index: number, period: number): number {
+  if (period <= 0 || index < period - 1 || index >= input.length) return NaN;
+  let sum = 0;
+  for (let j = index - period + 1; j <= index; j++) sum += input[j];
+  return sum / period;
+}
+
+/** 单步 EMA（与 `ema` 主循环表达式顺序一致，保证浮点位级一致）。 */
+export function emaNext(prev: number, value: number, period: number): number {
+  const alpha = 2 / (period + 1);
+  return alpha * value + (1 - alpha) * prev;
+}
+
+/** 单个下标的布林三轨（与 `boll` 同公式）。 */
+export function bollAt(
+  input: number[],
+  index: number,
+  period = 20,
+  multiplier = 2,
+): { middle: number; upper: number; lower: number } {
+  const mean = smaAt(input, index, period);
+  if (Number.isNaN(mean)) return { middle: NaN, upper: NaN, lower: NaN };
+  let variance = 0;
+  for (let j = index - period + 1; j <= index; j++) {
+    const diff = input[j] - mean;
+    variance += diff * diff;
+  }
+  const deviation = Math.sqrt(variance / period);
+  return { middle: mean, upper: mean + multiplier * deviation, lower: mean - multiplier * deviation };
+}
+
+export interface MacdState {
+  fast: number;
+  slow: number;
+  signal: number;
+}
+
+/** 计算最后一根处的 MACD 内部递推状态（无大数组分配；序列太短时返回 null 由调用方走全量）。 */
+export function macdStateAt(
+  close: number[],
+  fast = 12,
+  slow = 26,
+  signalPeriod = 9,
+  endIndex = close.length - 1,
+): MacdState | null {
+  if (fast <= 0 || slow <= 0 || signalPeriod <= 0 || endIndex < 0 || endIndex >= close.length) return null;
+  const n = endIndex + 1;
+  const firstValid = Math.max(fast, slow) - 1;
+  const sigSeedEnd = firstValid + signalPeriod - 1;
+  if (n <= sigSeedEnd || n <= fast || n <= slow) return null;
+  let sumF = 0;
+  let sumS = 0;
+  for (let i = 0; i < fast; i++) sumF += close[i];
+  for (let i = 0; i < slow; i++) sumS += close[i];
+  let fState = sumF / fast;
+  let sState = sumS / slow;
+  const alphaF = 2 / (fast + 1);
+  const alphaS = 2 / (slow + 1);
+  const alphaSig = 2 / (signalPeriod + 1);
+  let sigState = NaN;
+  let sigSeedSum = 0;
+  for (let i = 0; i < n; i++) {
+    if (i >= fast) fState = alphaF * close[i] + (1 - alphaF) * fState;
+    if (i >= slow) sState = alphaS * close[i] + (1 - alphaS) * sState;
+    if (i >= firstValid) {
+      const dif = fState - sState;
+      if (i < sigSeedEnd) {
+        sigSeedSum += dif;
+      } else if (i === sigSeedEnd) {
+        sigState = (sigSeedSum + dif) / signalPeriod;
+      } else {
+        sigState = alphaSig * dif + (1 - alphaSig) * sigState;
+      }
+    }
+  }
+  return { fast: fState, slow: sState, signal: sigState };
+}
+
+export function macdNext(
+  prev: MacdState,
+  closeVal: number,
+  fast = 12,
+  slow = 26,
+  signalPeriod = 9,
+): { state: MacdState; dif: number; signal: number; histogram: number } {
+  const nextFast = emaNext(prev.fast, closeVal, fast);
+  const nextSlow = emaNext(prev.slow, closeVal, slow);
+  const dif = nextFast - nextSlow;
+  const signal = emaNext(prev.signal, dif, signalPeriod);
+  return { state: { fast: nextFast, slow: nextSlow, signal }, dif, signal, histogram: dif - signal };
+}
+
+export interface RsiState {
+  avgGain: number;
+  avgLoss: number;
+}
+
+export function rsiStateAt(close: number[], period = 14, endIndex = close.length - 1): RsiState | null {
+  if (endIndex < 0 || endIndex >= close.length || endIndex < period || period <= 0) return null;
+  let gainSum = 0;
+  let lossSum = 0;
+  for (let i = 1; i <= period; i++) {
+    const change = close[i] - close[i - 1];
+    if (change >= 0) gainSum += change;
+    else lossSum -= change;
+  }
+  let avgGain = gainSum / period;
+  let avgLoss = lossSum / period;
+  for (let i = period + 1; i <= endIndex; i++) {
+    const change = close[i] - close[i - 1];
+    const gain = change > 0 ? change : 0;
+    const loss = change < 0 ? -change : 0;
+    avgGain = (avgGain * (period - 1) + gain) / period;
+    avgLoss = (avgLoss * (period - 1) + loss) / period;
+  }
+  return { avgGain, avgLoss };
+}
+
+export function rsiNext(
+  prev: RsiState,
+  prevClose: number,
+  closeVal: number,
+  period = 14,
+): { state: RsiState; value: number } {
+  const change = closeVal - prevClose;
+  const gain = change > 0 ? change : 0;
+  const loss = change < 0 ? -change : 0;
+  const avgGain = (prev.avgGain * (period - 1) + gain) / period;
+  const avgLoss = (prev.avgLoss * (period - 1) + loss) / period;
+  return { state: { avgGain, avgLoss }, value: rsiOf(avgGain, avgLoss) };
+}
+
+export function kdjNext(
+  prevK: number,
+  prevD: number,
+  candles: { high: number; low: number; close: number }[],
+  index: number,
+  period = 9,
+  kSmooth = 3,
+  dSmooth = 3,
+): { k: number; d: number; j: number } {
+  if (index < period - 1 || index >= candles.length) return { k: NaN, d: NaN, j: NaN };
+  let highest = candles[index].high;
+  let lowest = candles[index].low;
+  for (let m = index - period + 1; m <= index; m++) {
+    highest = Math.max(highest, candles[m].high);
+    lowest = Math.min(lowest, candles[m].low);
+  }
+  const c = candles[index].close;
+  const rsv = highest === lowest ? 50 : ((c - lowest) / (highest - lowest)) * 100;
+  const curK = ((kSmooth - 1) * prevK + rsv) / kSmooth;
+  const curD = ((dSmooth - 1) * prevD + curK) / dSmooth;
+  return { k: curK, d: curD, j: 3 * curK - 2 * curD };
+}
