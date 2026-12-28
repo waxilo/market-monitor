@@ -98,7 +98,7 @@ export function loadChartViewPrefs(): ChartViewPrefs {
 }
 
 /**
- * 立即落盘（复位、拖拽松手、弹簧停稳终态）：同时作废尚未到期的防抖保存 ——
+ * 立即落盘（复位、拖拽松手、缩放停稳终态）：同时作废尚未到期的防抖保存 ——
  * 否则滚轮尾帧挂起的旧快照会在 250ms 后反扑，把复位结果从存档里盖回去。
  */
 export function saveChartViewPrefs(viewport: Viewport, price: PriceView): void {

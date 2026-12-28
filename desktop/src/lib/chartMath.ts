@@ -437,7 +437,7 @@ export function zoomViewport(
   return clampViewport({ visibleBars: target, rightOffset }, barCount);
 }
 
-/* 滚轮缩放运动模型已迁移至 `lib/viewMotion.ts`（临界阻尼弹簧 + dt 子步积分 + deltaMode 归一）。 */
+/* 滚轮/时间轴缩放的输入换算已迁移至 `lib/viewMotion.ts`（纯直出倍率 + deltaMode 归一 + 距离比公式）。 */
 
 /** 归一化横坐标（0..1）反查蜡烛下标，结果夹回序列内。 */
 export function indexAt(v: Viewport, fraction: number, barCount: number): number {

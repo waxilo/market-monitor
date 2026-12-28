@@ -1,60 +1,68 @@
-import { BODY_SHARE, clampNum, type Range } from './chartMath';
+import { BODY_SHARE, clampNum } from './chartMath';
 
 /**
- * 缩放 / 滚轮运动模型（纯函数，零 DOM 依赖）—— 与绘制层解耦，供 Node 单测直跑。
+ * 缩放输入换算与绘制辅助（纯函数，零 DOM 依赖）—— 与绘制层解耦，供 Node 单测直跑。
  *
- * 替代旧的「pending 倍率累加 + 每帧固定吃剩余 18% + 残量 <1.2% 一次吞尾」方案：
- * 旧方案在慢滚一格一停时会出现「末帧 0.22%→1.00% 突跳 → 连续 5 帧 0% 死区 → 下一格猛起」，
- * 且按帧比例步进在高刷屏上快 2 倍以上。这里改为**对数空间临界阻尼弹簧（ζ=1）+ 真实 dt 子步积分**：
- * 速度连续归零、无超调、无死区，60Hz 与 144Hz 收敛轨迹一致。
+ * 口径（2026-12-28 二稿）：滚轮走**余量衰减微过渡**（一阶指数消费剩余量，非二阶位置弹簧），
+ * 时间轴按住拖动仍纯直出 1:1。与旧弹簧的区别：无零初速慢启动（首帧即走大头）、余量严格守恒不吞格、
+ * 剩余量小于阈值即一次性精确截停（无无限趋近、无超调），统一覆盖离散滚轮与高频小步长。
  */
 
-/** 滚轮一格（Windows 标准 delta=±120）折算的倍率系数（沿用每格 ±11.4% 的幅度）。 */
-export const ZOOM_WHEEL_SENS = 0.0009;
+/** 滚轮一格（Windows 标准 delta=±120）折算的可见根数倍率（缩小 8% = 根数 ×1.08）。 */
+export const ZOOM_WHEEL_NOTCH = 1.08;
 
-/** `deltaMode=1`（按行上报的鼠标/驱动）折算像素：每行 16px。 */
-export const LINE_DELTA_PX = 16;
+/** 每像素对数增量：`ln(1.08) / 120`，使 ±120 恰好给出 ±ln(1.08)。 */
+export const ZOOM_WHEEL_SENS = Math.log(ZOOM_WHEEL_NOTCH) / 120;
 
-/** 单次滚轮事件的最大像素位移（防个别驱动/远程桌面一次性报几千像素导致瞬跳到底）。 */
+/** `deltaMode=1`（按行上报）：每行 40px，系统默认 3 行/格 ⇒ 恰好 120px = 一格。 */
+export const LINE_DELTA_PX = 40;
+
+/** 单次滚轮事件的最大像素位移（防个别驱动/远程桌面一次性报几千像素导致瞬跳）。 */
 export const WHEEL_MAX_DELTA_PX = 240;
 
-/** 触控板双指捏合（Chrome/Windows 上报 `ctrlKey=true` 的 wheel）相对普通滚轮的灵敏度倍率。 */
-export const PINCH_SENS_MULT = 8;
+/** 余量衰减时间常数 τ（ms）：τ=30ms 时 60Hz 首帧（16.7ms）即走出 ~42.6% 行程。 */
+export const ZOOM_RESIDUAL_TAU_MS = 30;
 
-/** 临界阻尼弹簧自然频率 ω（rad/s）：ω=20 时单格 t90≈195ms、t95≈238ms，均衡跟手与丝滑。 */
-export const ZOOM_SPRING_OMEGA = 20;
+/** 剩余对数行程小于此阈值（0.0008 ≈ 0.08%，约 0.05 根 K 线）时一次性并入视口精确截停。 */
+export const ZOOM_RESIDUAL_EPS_LOG = 0.0008;
 
-/** 停稳阈值：对数位移残量 <1e-4（0.01% 倍率，约万分之一槽宽）且速度 <1e-3 log/s。 */
-export const ZOOM_SPRING_EPS_LOG = 1e-4;
-export const ZOOM_SPRING_EPS_VEL = 1e-3;
+/** 单帧推进最大 dt（ms）：防切后台/主线程卡顿回来后一帧跳完全部余量。 */
+export const ZOOM_RESIDUAL_MAX_DT_MS = 64;
 
-/** 单帧最大积分步长（切后台再回来不一次跳完全程），内部再切 ≤8ms 子步保证数值稳定。 */
-const MAX_FRAME_DT_MS = 100;
-const SUBSTEP_MS = 8;
-
-export interface SpringState {
-  /** 已应用的累计对数位移（`exp(x)` = 相对起点的倍率）。 */
-  x: number;
-  /** 对数空间速度（log 单位 / 秒）。 */
-  v: number;
-  /** 目标对数位移（滚轮只累加它，不直接改 x/v）。 */
-  target: number;
-}
-
-export interface SpringStepResult extends SpringState {
-  /** 本帧实际应用的对数位移增量（调用方用 `Math.exp(logDelta)` 作为当帧倍率）。 */
-  logDelta: number;
-  /** 是否仍有行程（false = 已精确停在 target 且速度为 0，rAF 循环可退出）。 */
-  active: boolean;
+export interface ResidualStep {
+  /** 本帧应当应用到视口的对数增量（正值放大根数、负值缩小根数，符号与输入一致）。 */
+  stepLog: number;
+  /** 本帧播完后剩下的余量（done=true 时恒为 0）。 */
+  remaining: number;
+  done: boolean;
 }
 
 /**
- * 滚轮事件 → 目标对数位移增量（正值 = 滚轮向下/缩小放大视口）。
+ * 一阶余量衰减推进一步：`alpha = 1 - exp(-dt/τ)`，`next = remaining*(1-alpha)`。
+ * 对数增量在序列上的无限和严格等于初始余量（守恒），而越接近目标步长越小；
+ * 当 `|next| < EPS` 时把最后一点余量全给出去并令 `remaining = 0`，精确对齐目标且不拖尾。
+ */
+export function stepZoomResidual(remaining: number, dtMs: number): ResidualStep {
+  if (!Number.isFinite(remaining) || remaining === 0) return { stepLog: 0, remaining: 0, done: true };
+  const dt = clampNum(dtMs, 0, ZOOM_RESIDUAL_MAX_DT_MS);
+  const alpha = 1 - Math.exp(-dt / ZOOM_RESIDUAL_TAU_MS);
+  const next = remaining * (1 - alpha);
+  if (Math.abs(next) < ZOOM_RESIDUAL_EPS_LOG) {
+    return { stepLog: remaining, remaining: 0, done: true };
+  }
+  return { stepLog: remaining - next, remaining: next, done: false };
+}
+
+/** 时间轴按住拖动时，指针距右缘的最小距离（px），防贴近/越过右缘时除零发散。 */
+export const TIME_AXIS_DRAG_MIN_DIST_PX = 12;
+
+/**
+ * 滚轮事件 → 对数位移增量（正值 = 滚轮向下 = `visibleBars` 变大 = 缩小看更多根）。
  *
- * 与旧口径同向：`deltaY > 0` 得到正增量（`visibleBars` 变大 = 缩小看更多根）。
- * - Blink 在 Shift+滚轮下已把纵轴 delta 换到 `deltaX`，故 `deltaY===0` 时兜底取 `deltaX`；
- * - `deltaMode`：0 像素原样、1 按行 ×16px、2 按页 ×plotH；
- * - `ctrlKey`（触控板捏合）单独放大灵敏度。
+ * 同一事件内的像素 `deltaY` 直接成正比转成对数增量：小 delta（平滑滚轮/触控板双指滑）
+ * 给微小连续步长，±120 标准格给 8% 倍率；`ctrlKey` 不再额外放大（Ctrl+滚轮与触控板捏合
+ * 若一次报 ±120 也不会出现 2.3 倍猛窜）。
+ * `deltaY===0` 时兜底取 `deltaX`（Blink 在 Shift+滚轮下可能把纵轴 delta 换到 `deltaX`）。
  */
 export function wheelDeltaLog(
   input: { deltaY: number; deltaX: number; deltaMode: number; ctrlKey?: boolean },
@@ -64,85 +72,27 @@ export function wheelDeltaLog(
   const scale =
     input.deltaMode === 1 ? LINE_DELTA_PX : input.deltaMode === 2 ? Math.max(1, plotH) : 1;
   const px = clampNum(raw * scale, -WHEEL_MAX_DELTA_PX, WHEEL_MAX_DELTA_PX);
-  const sens = input.ctrlKey ? ZOOM_WHEEL_SENS * PINCH_SENS_MULT : ZOOM_WHEEL_SENS;
-  return px * sens;
-}
-
-/** 临界阻尼弹簧单帧推进（半隐式欧拉 + ≤8ms 子步；dt 单位毫秒）。 */
-export function stepZoomSpring(
-  prev: SpringState,
-  dtMs: number,
-  omega: number = ZOOM_SPRING_OMEGA,
-): SpringStepResult {
-  if (Math.abs(prev.target - prev.x) < ZOOM_SPRING_EPS_LOG && Math.abs(prev.v) < ZOOM_SPRING_EPS_VEL) {
-    return {
-      x: prev.target,
-      v: 0,
-      target: prev.target,
-      logDelta: prev.target - prev.x,
-      active: false,
-    };
-  }
-  const dt = clampNum(Number.isFinite(dtMs) ? dtMs : 0, 0, MAX_FRAME_DT_MS);
-  if (dt <= 0) {
-    return { ...prev, logDelta: 0, active: true };
-  }
-  const steps = Math.max(1, Math.ceil(dt / SUBSTEP_MS));
-  const h = dt / steps / 1000;
-  const k = omega * omega;
-  const c = 2 * omega;
-  let { x, v } = prev;
-  const { target } = prev;
-  for (let i = 0; i < steps; i++) {
-    const a = -k * (x - target) - c * v;
-    v += a * h;
-    x += v * h;
-  }
-  if (Math.abs(target - x) < ZOOM_SPRING_EPS_LOG && Math.abs(v) < ZOOM_SPRING_EPS_VEL) {
-    return { x: target, v: 0, target, logDelta: target - prev.x, active: false };
-  }
-  return { x, v, target, logDelta: x - prev.x, active: true };
-}
-
-/** 目标值是否已对齐当前值（对齐后 step 不再产生行程）。 */
-export function snapSpringTarget(prev: SpringState, target = prev.x): SpringState {
-  return { x: prev.x, v: 0, target };
+  return px * ZOOM_WHEEL_SENS;
 }
 
 /**
- * 量程平滑：按时间常数 `tauMs` 对 `low/high` 做 dt 指数逼近（`alpha = 1 - exp(-dt/tau)`）。
- * `current` 为 null 或非有限时直接取 `target`；`target` 非有限时保持 `current`。
+ * 时间刻度按住左右拖动 → 传给 `zoomViewport` 的 `barFactor`（可见根数乘数）。
+ *
+ * 与 lightweight-charts `TimeScale.scaleTo` 同口径：按「指针距绘图区右缘的距离」比例缩放，
+ * 并始终相对按下时的视窗（`scaleStartVp`）计算：
+ * - 向左拉（远离右缘，`curX < startX`）→ 右缘距离比变大 → `barFactor < 1` → 可见根数变少 = 放大；
+ * - 向右推（靠近右缘）→ `barFactor > 1` → 可见根数变多 = 缩小。
+ * 锚点用 `anchorRatio = 1`（右端不动），配合 `zoomViewport` 数学上等价 LWC 固定 `rightOffset`。
  */
-export function approachRange(
-  current: Range | null,
-  target: Range,
-  dtMs: number,
-  tauMs = 80,
-): Range {
-  const targetOk = Number.isFinite(target.low) && Number.isFinite(target.high) && target.high > target.low;
-  if (!targetOk) return current && Number.isFinite(current.low) && Number.isFinite(current.high) ? { ...current } : { low: 0, high: 1 };
-  if (!current || !Number.isFinite(current.low) || !Number.isFinite(current.high) || !(current.high > current.low)) {
-    return { low: target.low, high: target.high };
-  }
-  if (!(dtMs > 0)) return { low: current.low, high: current.high };
-  const alpha = 1 - Math.exp(-dtMs / Math.max(1, tauMs));
-  return {
-    low: current.low + (target.low - current.low) * alpha,
-    high: current.high + (target.high - current.high) * alpha,
-  };
-}
-
-/** 量程是否已收敛到目标（误差按跨度比例判定，默认 0.02%）。 */
-export function rangeSettled(current: Range, target: Range, relEps = 0.0002): boolean {
-  const span = Math.max(1e-12, target.high - target.low);
-  return (
-    Math.abs(current.low - target.low) / span < relEps &&
-    Math.abs(current.high - target.high) / span < relEps
-  );
+export function timeAxisBarFactor(startX: number, curX: number, plotW: number): number {
+  const w = Math.max(1, plotW);
+  const startDist = clampNum(w - startX, TIME_AXIS_DRAG_MIN_DIST_PX, w);
+  const curDist = clampNum(w - curX, TIME_AXIS_DRAG_MIN_DIST_PX, w * 4);
+  return startDist / curDist;
 }
 
 /**
- * 浮点实体矩形（动画帧用，不做奇数宽与整数中心吸附 —— 连续缩放时宽度平滑变化，柱心严格居中）。
+ * 浮点实体矩形（缩放/拖拽活跃期用，不做奇数宽与整数中心吸附 —— 连续缩放时宽度平滑变化，柱心严格居中）。
  * 宽 = `clamp(slot * BODY_SHARE, 1, max(1, slot - 1))`：窄槽至少留 1px 缝，极窄槽保底宽 1。
  */
 export function floatBodyRect(centerX: number, slot: number): { left: number; w: number } {

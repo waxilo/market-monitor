@@ -13,7 +13,6 @@ import {
   gridLines,
   initialPriceView,
   initialViewport,
-  MAX_BARS,
   needsOlder,
   OLDER_MARGIN_MAX,
   OLDER_MARGIN_MIN,
@@ -66,13 +65,11 @@ import {
 } from '../lib/chartLayout';
 import { decimalsFor, formatCompact, formatLocaleNumber } from '../lib/format';
 import {
-  approachRange,
   floatBodyRect,
-  rangeSettled,
   shouldDeferOlder,
-  stepZoomSpring,
+  stepZoomResidual,
+  timeAxisBarFactor,
   wheelDeltaLog,
-  type SpringState,
 } from '../lib/viewMotion';
 import {
   loadChartViewPrefs,
@@ -339,7 +336,7 @@ function roundRect(
  * 同款箭头换选中黄填充，用户一眼分得清「现在落点是在画线」。
  * 复位小标、拖画布、拖线都不再切系统的 pointer / grabbing / move / ns-resize。
  */
-type CursorKind = '' | 'on-line' | 'drawing';
+type CursorKind = '' | 'on-line' | 'drawing' | 'axis';
 
 /**
  * 画布指针的唯一出口：`on-line` / `drawing` 靠 CSS 类，其余走内联 `style.cursor`。
@@ -352,7 +349,7 @@ type CursorKind = '' | 'on-line' | 'drawing';
 function applyCursor(canvas: HTMLCanvasElement, kind: CursorKind) {
   canvas.classList.toggle('is-on-line', kind === 'on-line');
   canvas.classList.toggle('is-drawing', kind === 'drawing');
-  canvas.style.cursor = '';
+  canvas.style.cursor = kind === 'axis' ? 'ew-resize' : '';
 }
 
 /**
@@ -555,15 +552,6 @@ interface ChartLineLike {
   role: LineRole;
 }
 
-interface AxisSpring extends SpringState {
-  active: boolean;
-}
-
-const idleSpring = (): AxisSpring => ({ x: 0, v: 0, target: 0, active: false });
-
-/** 纵向基准平滑时间常数（ms）：横向缩放时自动量程按它追踪新窗口，不随整数下标瞬跳。 */
-const RANGE_TAU_MS = 80;
-
 interface Props {
   candles: Bar[];
   /**
@@ -671,15 +659,8 @@ export function KlineCanvas({
   const overlayRef = useRef<HTMLCanvasElement>(null);
   /** 底层最近一次绘制产出的几何快照，供顶层单独重画时复用。 */
   const frameGeomRef = useRef<FrameGeom | null>(null);
-  /** 当帧实际使用的纵向基准量程（缩放平滑期与自动量程可能不同，命中/反算必须读它）。 */
-  const displayBaseRef = useRef<Range | null>(null);
   /** 正在按住拖动的水平线下标（拖动态临时亮右缘价位牌用，松手清空）。 */
   const priceDragIndexRef = useRef<number | null>(null);
-  /** 横向缩放期间的平滑纵向基准与平滑激活标记（弹簧停稳且量程收敛后清回精确自动量程）。 */
-  const rangeEaseRef = useRef<Range | null>(null);
-  const subRangeEaseRef = useRef<Map<SubPaneKind, Range>>(new Map());
-  const rangeEaseActiveRef = useRef(false);
-  const rangeLastTsRef = useRef(0);
   const dragActiveRef = useRef(false);
   /**
    * 时间轴视窗与价格量程（缩放倍数 + 平移量，1 / 0 = 自动量程）—— 两枚「用户意图」。
@@ -711,35 +692,28 @@ export function KlineCanvas({
    */
   const recenterPendingRef = useRef(false);
   /**
-   * 滚轮缩放的临界阻尼弹簧状态（横轴 `bars` 与 Shift 纵轴 `price` 各自独立，共用一条 rAF）。
-   *
-   * 对数空间记录累计倍率位移 `x`、速度 `v` 与目标 `target`：滚轮事件只往 `target` 加对数增量，
-   * 位置由 rAF 按真实 dt 推进（`stepZoomSpring`），逐帧取 `exp(logDelta)` 作用到视窗 ——
-   * 速度连续无超调、无末帧硬吞残量、无格间死区，且不受 60Hz/144Hz 刷新率影响。
+   * 滚轮微过渡的「余量池」状态（横轴与 Shift 纵轴各自独立、共用一个 rAF）：
+   * wheel 事件只把对数增量累加进 `barsRem`/`priceRem`，由 `stepZoomGlide` 逐帧按 τ=30ms 消费，
+   * 播完精确归零并立即落盘。时间轴按住拖动不走这里（它直接改视口 1:1）。
    */
   const zoomRef = useRef<{
-    bars: AxisSpring;
-    price: AxisSpring;
     raf: number;
+    barsRem: number;
+    priceRem: number;
     lastTs: number;
     anchor: number;
-  }>({ bars: idleSpring(), price: idleSpring(), raf: 0, lastTs: 0, anchor: 0.5 });
+  }>({ raf: 0, barsRem: 0, priceRem: 0, lastTs: 0, anchor: 0.5 });
+  /** 过渡活跃标记：true 时浮点实体宽直出 + 推迟非硬保底补页；播完那一帧自动清回 false 画 crisp。 */
   const zoomActiveRef = useRef(false);
+  /** 打断即停：清掉未播余量，视口停在当前显示位置（不往回滑、不跳变）。 */
   const stopZoom = useCallback(() => {
     const a = zoomRef.current;
     if (a.raf) cancelAnimationFrame(a.raf);
     a.raf = 0;
+    a.barsRem = 0;
+    a.priceRem = 0;
     a.lastTs = 0;
-    a.bars = idleSpring();
-    a.price = idleSpring();
     zoomActiveRef.current = false;
-  }, []);
-  const clearRangeEase = useCallback(() => {
-    rangeEaseRef.current = null;
-    rangeEaseActiveRef.current = false;
-    rangeLastTsRef.current = 0;
-    subRangeEaseRef.current.clear();
-    displayBaseRef.current = null;
   }, []);
   /**
    * 十字光标。`index` 是**吸附到槽位**的下标，可能越出序列末根（右侧留白 = 未来的槽，
@@ -844,7 +818,7 @@ export function KlineCanvas({
       OLDER_MARGIN_MIN,
       OLDER_MARGIN_MAX,
     );
-    const busy = zoomActiveRef.current || rangeEaseActiveRef.current;
+    const busy = zoomActiveRef.current;
     if (shouldDeferOlder(busy, plotStart(vpRef.current, n), margin)) return;
     modelRef.current.onNeedOlder();
   }, []);
@@ -1093,7 +1067,6 @@ export function KlineCanvas({
       drawSkeleton(ctx, p, plotW, gh, s.subPanes.length);
       frameGeomRef.current = null;
       badgeRef.current = null;
-      displayBaseRef.current = null;
       if (overlayRef.current) {
         const oc = overlayRef.current.getContext('2d');
         oc?.clearRect(0, 0, overlayRef.current.width, overlayRef.current.height);
@@ -1105,41 +1078,14 @@ export function KlineCanvas({
     const [ws, we] = dataWindow(vpRef.current, n);
     const autoR = mainRange(s, ws, we);
 
-    // 纵向基准优先级：拖拽冻结 > 缩放平滑（尾程未收敛时） > 精确自动量程。
-    const nowTs = performance.now();
-    let rangeBase: Range;
-    let subRs: Range[] = s.subPanes.map((pane) => subRange(pane, ws, we));
-    if (panBaseRef.current) {
-      rangeBase = panBaseRef.current;
-      clearRangeEase();
-    } else if (rangeEaseActiveRef.current || rangeEaseRef.current) {
-      const dtMs = rangeLastTsRef.current > 0 ? clampNum(nowTs - rangeLastTsRef.current, 0, 100) : 16.7;
-      rangeLastTsRef.current = nowTs;
-      const nextR = approachRange(rangeEaseRef.current, autoR, dtMs, RANGE_TAU_MS);
-      rangeEaseRef.current = nextR;
-      subRs = s.subPanes.map((pane) => {
-        const prevSub = subRangeEaseRef.current.get(pane.kind) ?? null;
-        const nextSub = approachRange(prevSub, subRange(pane, ws, we), dtMs, RANGE_TAU_MS);
-        subRangeEaseRef.current.set(pane.kind, nextSub);
-        return nextSub;
-      });
-      if (!zoomActiveRef.current && rangeSettled(nextR, autoR)) {
-        clearRangeEase();
-        rangeBase = autoR;
-        subRs = s.subPanes.map((pane) => subRange(pane, ws, we));
-      } else {
-        rangeBase = nextR;
-      }
-    } else {
-      rangeBase = autoR;
-      rangeLastTsRef.current = nowTs;
-    }
-    displayBaseRef.current = rangeBase;
+    // 纵向基准：拖拽平移期用冻结基准（不变）；其余（含缩放）直接取当前窗口精确自动量程，
+    // 与手机端同口径 —— 不做 80ms 量程平滑，杜绝横轴停了纵轴还在回弹拉伸。
+    const rangeBase: Range = panBaseRef.current ?? autoR;
+    const subRs: Range[] = s.subPanes.map((pane) => subRange(pane, ws, we));
     const mainR = priceRange(rangeBase, priceRef.current);
 
-    // 运动帧（缩放弹簧活动 / 纵向尾程未收敛 / 拖拽中）用浮点直出不吸附；停稳帧恢复整数网格+奇数宽对齐。
-    const isMotion =
-      zoomActiveRef.current || rangeEaseActiveRef.current || dragActiveRef.current;
+    // 输入活跃期（缩放刚输入完或拖拽中）用浮点直出不吸附；停稳帧恢复整数网格+奇数宽对齐。
+    const isMotion = zoomActiveRef.current || dragActiveRef.current;
 
     let hiIdx = -1;
     let loIdx = -1;
@@ -1464,7 +1410,7 @@ export function KlineCanvas({
     };
     drawOverlay();
     reportOlder();
-  }, [reportOlder, drawOverlay, clearRangeEase]);
+  }, [reportOlder, drawOverlay]);
 
   /**
    * 视角落盘：拖拽松手、复位这类「一次性动作」立即写；滚轮连续缩放走防抖
@@ -1567,9 +1513,8 @@ export function KlineCanvas({
     panBaseRef.current = null;
     priceDragIndexRef.current = null;
     stopZoom();
-    clearRangeEase();
     draw();
-  }, [symbolKey, interval, draw, stopZoom, clearRangeEase]);
+  }, [symbolKey, interval, draw, stopZoom]);
 
   useEffect(() => {
     const el = wrapRef.current;
@@ -1599,9 +1544,9 @@ export function KlineCanvas({
      * 选中之后（2026-11-26 用户「水平线去掉抓点，任意位置都应该可以拖拽」）：直线抓两端
      * 把手改角度、按住线身整根平移；水平线**线上任意位置**按住就改价，两端把手已删。
      * 锁定时整段抓取跳过，落点一律走 `pan`（锁 = 线一根都不许动）。
-     * 副图（以及它下面的时间轴）不参与任何手势。
+     * 副图不参与拖拽手势；底部时间刻度带按住左键左右拖 = 连续缩放横轴（`time-scale`）。
      */
-    type Mode = 'none' | 'pan' | 'trend-anchor' | 'trend-body' | 'line';
+    type Mode = 'none' | 'pan' | 'trend-anchor' | 'trend-body' | 'line' | 'time-scale';
     let mode: Mode = 'none';
     /**
      * 本场拖拽锁定的轴；`null` = 还没定性。
@@ -1625,6 +1570,9 @@ export function KlineCanvas({
      * 跳到指尖所在的价位（按 8px 折算，等于凭空改了几个 tick）。
      */
     let grabPriceOffset = 0;
+    /** 时间轴按住缩放：按下时的局部 x 与按下时视窗快照（每次相对它算，往返零漂移）。 */
+    let scaleStartX = 0;
+    let scaleStartVp: Viewport | null = null;
 
     const geom = () => {
       const rect = canvas.getBoundingClientRect();
@@ -1651,10 +1599,9 @@ export function KlineCanvas({
     };
 
     /**
-     * 纵向意图的换算基准：手势期间取冻结值，其余时候取自动量程（与 draw 同源）。
-     * 手势中若仍跟着窗口变，`pricePan` 会被反复重新钳，拖拽手感会逐帧漂。
+     * 纵向意图的换算基准：平移手势期间取冻结值，其余时候取当前自动量程（与 draw 同源）。
      */
-    const currentBase = () => panBaseRef.current ?? displayBaseRef.current ?? autoBase();
+    const currentBase = () => panBaseRef.current ?? autoBase();
 
     /** 当帧**真正画出来**的价格量程：自动量程 + 用户的缩放/平移意图（与 draw 同源）。 */
     const currentMainRange = () => priceRange(currentBase(), priceRef.current);
@@ -1700,8 +1647,14 @@ export function KlineCanvas({
         PRICE_BODY_GRAB_PX,
       );
 
-    /** 落点在主图**下方**（副图与时间轴）—— 只读区，手势与缩放都不响应。 */
+    /** 落点在主图**下方**（副图与时间轴）—— 不参与画布拖拽，滚轮也不缩放。 */
     const belowMain = (y: number) => y > mainBounds().bottom;
+
+    /** 落点是否在最底部**时间刻度带**（按住左右拖连续缩放横轴）。 */
+    const onTimeAxis = (y: number) => {
+      const gh = modelRef.current.heights;
+      return y > gh.mainBottom + gh.subPanesH && y <= gh.totalH;
+    };
 
     /* ── 两点直线的换算与命中（与 draw 共用 anchorPx，见那个函数的注释） ── */
 
@@ -1760,87 +1713,78 @@ export function KlineCanvas({
       });
 
     /**
-     * 缩放弹簧逐帧推进：横轴与纵轴各自消费自己的对数行程 `logDelta`。
-     * 弹簧都停稳且纵向量程平滑收敛后退出 rAF，并立即把终态落盘一次。
+     * 余量衰减微过渡逐帧推进：横轴（`barsRem`）与 Shift 纵轴（`priceRem`）各自消费余量。
+     * 每帧 `stepZoomResidual` 首帧即走大头、无慢启动；新事件叠加的余量全部守恒不吞格；
+     * 顶到可见根数上下限时清掉横轴余量防「顶墙回滚先走死行程」；余量清零那一帧画 crisp 并立即落盘。
      */
-    const stepZoomFrame = (ts: number) => {
+    const stepZoomGlide = (ts: number) => {
       const a = zoomRef.current;
       a.raf = 0;
-      const dtMs = a.lastTs > 0 ? clampNum(ts - a.lastTs, 1, 100) : 1000 / 60;
+      const dtMs = a.lastTs > 0 ? clampNum(ts - a.lastTs, 0, 64) : 16.7;
       a.lastTs = ts;
 
-      if (a.bars.active) {
-        const r = stepZoomSpring(a.bars, dtMs);
-        a.bars = { x: r.x, v: r.v, target: r.target, active: r.active };
-        const n = modelRef.current.series.candles.length;
-        if (n > 0 && r.logDelta !== 0) {
-          const prevVis = vpRef.current.visibleBars;
-          vpRef.current = zoomViewport(vpRef.current, Math.exp(r.logDelta), a.anchor, n);
-          const minVis = clampViewport({ visibleBars: 0, rightOffset: 0 }, n).visibleBars;
-          // 撞到可见根数硬上限/下限时清掉弹簧剩余行程，避免「顶到墙后往回滚先走一段死行程」
-          const stuckLow = r.logDelta < 0 && prevVis <= minVis + 1e-6 && vpRef.current.visibleBars >= prevVis - 1e-9;
-          const stuckHigh = r.logDelta > 0 && prevVis >= MAX_BARS - 1e-6 && vpRef.current.visibleBars <= prevVis + 1e-9;
-          if (stuckLow || stuckHigh) {
-            a.bars.target = a.bars.x;
-            a.bars.v = 0;
-            a.bars.active = false;
-          }
-        }
-        // 横向缩放开启纵向自动量程平滑追踪（冻结拖拽期除外）
-        if (!panBaseRef.current) rangeEaseActiveRef.current = true;
+      const n = modelRef.current.series.candles.length;
+      if (n > 0 && a.barsRem !== 0) {
+        const r = stepZoomResidual(a.barsRem, dtMs);
+        const prevVis = vpRef.current.visibleBars;
+        vpRef.current = zoomViewport(vpRef.current, Math.exp(r.stepLog), a.anchor, n);
+        const nextVis = vpRef.current.visibleBars;
+        const stuck =
+          (r.stepLog < 0 && nextVis >= prevVis - 1e-9) ||
+          (r.stepLog > 0 && nextVis <= prevVis + 1e-9);
+        a.barsRem = stuck ? 0 : r.remaining;
       }
 
-      if (a.price.active) {
-        const r = stepZoomSpring(a.price, dtMs);
-        a.price = { x: r.x, v: r.v, target: r.target, active: r.active };
-        priceRef.current = zoomPriceView(priceRef.current, Math.exp(r.logDelta), currentBase());
+      if (a.priceRem !== 0) {
+        const r = stepZoomResidual(a.priceRem, dtMs);
+        priceRef.current = zoomPriceView(priceRef.current, Math.exp(r.stepLog), autoBase());
+        a.priceRem = r.remaining;
       }
 
-      zoomActiveRef.current = a.bars.active || a.price.active;
+      const active = a.barsRem !== 0 || a.priceRem !== 0;
+      zoomActiveRef.current = active;
       draw();
-      if (a.bars.active || a.price.active || rangeEaseActiveRef.current) {
+      if (active) {
         persistView(true);
-        a.raf = requestAnimationFrame(stepZoomFrame);
+        a.raf = requestAnimationFrame(stepZoomGlide);
       } else {
         a.lastTs = 0;
-        zoomActiveRef.current = false;
         persistView();
       }
     };
 
+    /** 滚轮只往余量池叠加对数增量并启动 rAF（已在跑不重置 `lastTs`，不丢帧间真实 dt）。 */
+    const kickZoomGlide = () => {
+      const a = zoomRef.current;
+      zoomActiveRef.current = true;
+      if (!a.raf) {
+        a.lastTs = 0;
+        a.raf = requestAnimationFrame(stepZoomGlide);
+      }
+    };
+
     /**
-     * 滚轮缩放：默认横轴（时间窗），Shift 改成纵轴（价格量程）。
-     * 事件只把归一后的对数增量累进对应轴的弹簧目标 `target`（不直接改位置），
-     * 连滚自动叠加；滚动途中切换 Shift 时收掉另一轴的剩余行程，杜绝串轴。
+     * 滚轮缩放（微过渡）：默认横轴（时间窗），Shift 改成纵轴（价格量程）。
+     * 事件内只累加余量池（不在事件同步重画），统一交给 τ=30ms 余量衰减逐帧播出；离散滚轮与高频小步长同口径。
      */
     const onWheel = (e: WheelEvent) => {
       e.preventDefault();
       const { rect, plotW } = geom();
       if (belowMain(e.clientY - rect.top)) return;
-      crossRef.current = null;
-      const a = zoomRef.current;
+      const n = modelRef.current.series.candles.length;
+      if (n <= 0) return;
       const mainH = modelRef.current.heights.mainH || rect.height || 1;
       const deltaLog = wheelDeltaLog(e, mainH);
-      const stopOther = (other: AxisSpring) => {
-        other.target = other.x;
-        other.v = 0;
-        other.active = false;
-      };
+      if (deltaLog === 0) return;
+      crossRef.current = null;
+      const a = zoomRef.current;
       if (e.shiftKey) {
-        stopOther(a.bars);
-        a.price.target = clampNum(a.price.target + deltaLog, a.price.x - 2.5, a.price.x + 2.5);
-        a.price.active = true;
+        a.priceRem = clampNum(a.priceRem + deltaLog, -2.5, 2.5);
       } else {
-        stopOther(a.price);
-        a.bars.target = clampNum(a.bars.target + deltaLog, a.bars.x - 2.5, a.bars.x + 2.5);
-        a.bars.active = true;
         a.anchor = clampNum((e.clientX - rect.left) / plotW, 0, 1);
+        a.barsRem = clampNum(a.barsRem + deltaLog, -2.5, 2.5);
       }
-      zoomActiveRef.current = true;
-      if (!a.raf) {
-        a.lastTs = 0;
-        a.raf = requestAnimationFrame(stepZoomFrame);
-      }
+      kickZoomGlide();
     };
 
     /** 复位小标被点到就走 [resetView]，不进入拖拽。 */
@@ -1861,7 +1805,6 @@ export function KlineCanvas({
      */
     const resetView = () => {
       stopZoom();
-      clearRangeEase();
       vpRef.current = initialViewport();
       priceRef.current = initialPriceView();
       persistView();
@@ -1909,6 +1852,8 @@ export function KlineCanvas({
     const onPointerDown = (e: PointerEvent) => {
       // 只认左键：右键既不画线也不选线（浏览器自带菜单已在 contextmenu 里挡掉）
       if (e.button !== 0) return;
+      // 新按压优先：打断滚轮残余微过渡（停在当前显示位置），后续拖拽/缩放读到的是干净基准
+      stopZoom();
       const { rect, plotW } = geom();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -1923,6 +1868,23 @@ export function KlineCanvas({
       const activeTool = modelRef.current.tool;
       if (activeTool !== 'none') {
         if (inMain) addPointAt(x, y, plotW, activeTool);
+        return;
+      }
+
+      // 时间刻度带按住左键：连续缩放横轴（lightweight-charts 时间轴 scale 拖动同口径），
+      // 不选中/不改画线，也不进入画布平移。
+      if (x <= plotW && onTimeAxis(y)) {
+        const count = modelRef.current.series.candles.length;
+        if (count <= 0) return;
+        mode = 'time-scale';
+        dragActiveRef.current = true;
+        crossRef.current = null;
+        scaleStartX = e.clientX - rect.left;
+        scaleStartVp = clampViewport(vpRef.current, count);
+        pointerId = e.pointerId;
+        canvas.setPointerCapture(e.pointerId);
+        applyCursor(canvas, 'axis');
+        draw();
         return;
       }
 
@@ -2085,6 +2047,16 @@ export function KlineCanvas({
         );
         return;
       }
+      if (mode === 'time-scale') {
+        if (!scaleStartVp) return;
+        crossRef.current = null;
+        // 相对按下时的视窗快照算距离比：左拉放大、右推缩小、右端不动；拖回起点精确还原。
+        const factor = timeAxisBarFactor(scaleStartX, x, plotW);
+        vpRef.current = zoomViewport(scaleStartVp, factor, 1, n);
+        applyCursor(canvas, 'axis');
+        draw();
+        return;
+      }
       if (mode === 'pan') {
         const dx = e.clientX - lastX;
         const dy = e.clientY - lastY;
@@ -2132,6 +2104,8 @@ export function KlineCanvas({
       let cursor: CursorKind = '';
       if (modelRef.current.tool !== 'none') {
         cursor = 'drawing';
+      } else if (x <= plotW && onTimeAxis(y)) {
+        cursor = 'axis';
       } else if (!modelRef.current.linesLocked) {
         const { top, bottom } = mainBounds();
         if (x <= plotW && y >= top && y <= bottom) {
@@ -2173,6 +2147,7 @@ export function KlineCanvas({
       dragActiveRef.current = false;
       priceDragIndexRef.current = null;
       panBaseRef.current = null;
+      scaleStartVp = null;
       grabIndex = -1;
       if (pointerId !== null && canvas.hasPointerCapture(pointerId)) {
         canvas.releasePointerCapture(pointerId);
@@ -2325,7 +2300,7 @@ export function KlineCanvas({
       stopZoom();
       dragActiveRef.current = false;
     };
-  }, [draw, drawOverlay, persistView, repinPriceAfterPan, stopZoom, clearRangeEase]);
+  }, [draw, drawOverlay, persistView, repinPriceAfterPan, stopZoom]);
 
   return (
     <div className="chart-stage">
