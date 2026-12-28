@@ -720,8 +720,9 @@ fun KlineChart(
         mutableStateOf<TrendAnchor?>(null)
     }
     /**
-     * 直线工具的十字辅助线落点（像素）。**选中工具即常驻**（2026-10-14 用户拍板）：
-     * `null` = 还没动过，画在**图中央**待命（有种子时停在种子点上）；
+     * 直线工具的准星落点（像素）。第一点阶段画成横竖虚线准星、未动过在**图中央**待命；
+     * 第二点阶段起虚线准星隐藏（2026-12-28），只把位置画成终点圆点（[trendToolOverlay]）。
+     * `null` = 还没动过；
      * 拖动中逐帧跟手，松手 = 定点 —— 种子/预览在松手那一刻才落，准星**不清**，
      * 留在原位等下一次拖动。换工具/换标的/换周期即作废（key 与 pointerInput 同步，
      * 工具收起后绘制端也不再画它）。
@@ -1267,41 +1268,23 @@ fun KlineChart(
                 if (effectiveDrawLines.isNotEmpty()) {
                     drawDrawLines(effectiveDrawLines, geo, palette, mainRange, ::anchorPx, selectedLine)
                 }
-                // 直线工具的十字辅助线：**选中工具就画**（2026-10-14）—— 没动过画在图中央
-                // 待命，定完第一点停在种子点上，拖动中逐帧跟手。用户拖着它走、松手定点，
-                // 「点在哪儿」在松手前一直看得见。与长按十字光标不同：不吸附整根蜡烛、
-                // 不带读数标 —— 落点读数由预览线承担，且它画在种子点之下。
+                // 直线工具两阶段辅助元素（2026-12-28，决策纯函数 [trendToolOverlay]）：
+                // 第一点画横竖虚线准星；第二点收起准星，只留预览无限直线 + 起/终点圆点。
                 if (drawTool == DrawTool.TREND) {
-                    val crosshairPos = trendCrosshair
-                        ?: trendSeed?.let(::anchorPx)
-                        ?: Offset(geo.plotWidthPx / 2f, geo.mainTopPx + geo.mainHeightPx / 2f)
-                    drawTrendCrosshair(crosshairPos, geo, palette)
-                    // 已落种子：预览线 = **成品的样子**（2026-12-08 用户，与桌面端同口径）——
-                    // 过种子与准星的**无限直线**、向两边延长到主图边界（与落定线同一个
-                    // `clipLineToRect`），不再是种子→准星的线段（用户观感是「射线」，
-                    // 且落定那一刻线会突然向两边炸开，预览对不上成品）。移动只调位置，
-                    // 轻点那一刻才发草稿并成交。
-                    trendSeed?.let { seed ->
-                        val p1 = anchorPx(seed)
-                        if (p1.x.isFinite() && p1.y.isFinite() && (crosshairPos - p1).getDistance() > 0.5f) {
-                            val span = clipLineToRect(
-                                a = p1,
-                                b = crosshairPos,
-                                left = 0f,
-                                top = geo.mainTopPx,
-                                right = geo.plotWidthPx,
-                                bottom = geo.mainTopPx + geo.mainHeightPx,
-                            )
-                            if (span != null) {
-                                drawLine(palette.mark, span.first, span.second, 3f)
-                            }
-                        }
-                    }
+                    val overlay = trendToolOverlay(
+                        active = true,
+                        seedPx = trendSeed?.let(::anchorPx),
+                        crosshair = trendCrosshair,
+                        left = 0f,
+                        top = geo.mainTopPx,
+                        right = geo.plotWidthPx,
+                        bottom = geo.mainTopPx + geo.mainHeightPx,
+                    )
+                    overlay.crosshair?.let { drawTrendCrosshair(it, geo, palette) }
+                    overlay.previewLine?.let { (a, b) -> drawLine(palette.mark, a, b, 3f) }
+                    overlay.seedDot?.let { drawTrendSeedDot(it, palette) }
+                    overlay.endDot?.let { drawTrendSeedDot(it, palette) }
                 }
-                // 直线落第一下的种子点：第一次敲完先亮这个点，第二次按下拖出线、抬手成交
-                trendSeed
-                    ?.takeIf { drawTool == DrawTool.TREND }
-                    ?.let { drawTrendSeedDot(anchorPx(it), palette) }
             }
             series.subPanes.forEachIndexed { index, pane ->
                 clipRect(
@@ -4069,6 +4052,52 @@ internal data class TrendLinePixels(
     val dataA: TrendAnchor? = null,
     val dataB: TrendAnchor? = null,
 )
+
+/**
+ * 直线工具当前阶段要画的辅助元素。
+ * - 第一点（`seedDot == null`）：只有横竖虚线准星 [crosshair]；
+ * - 第二点（`seedDot != null`）：虚线准星收起，改为 [previewLine]（过起终点的无限直线裁剪段）
+ *   + 起点圆点 + 终点圆点 [endDot]（准星停在哪，第二点就落在哪）。
+ */
+internal data class TrendToolOverlay(
+    val crosshair: Offset? = null,
+    val previewLine: Pair<Offset, Offset>? = null,
+    val seedDot: Offset? = null,
+    val endDot: Offset? = null,
+)
+
+/**
+ * 直线工具辅助元素的纯决策：绘制端只消费返回值，不再各自判断 [seedPx] 与准星兜底。
+ * 准星位置规则与旧版一致：`crosshair` 为空时退回种子像素，再为空退回主图中央。
+ */
+internal fun trendToolOverlay(
+    active: Boolean,
+    seedPx: Offset?,
+    crosshair: Offset?,
+    left: Float,
+    top: Float,
+    right: Float,
+    bottom: Float,
+): TrendToolOverlay {
+    if (!active || !(right > left) || !(bottom > top)) return TrendToolOverlay()
+    fun finite(p: Offset) = p.x.isFinite() && p.y.isFinite()
+    if (seedPx == null) {
+        val c = crosshair ?: Offset(left + (right - left) / 2f, top + (bottom - top) / 2f)
+        return TrendToolOverlay(crosshair = if (finite(c)) c else null)
+    }
+    val end = crosshair ?: seedPx
+    val seedFinite = finite(seedPx)
+    val preview = if (seedFinite && finite(end) && (end - seedPx).getDistance() > 0.5f) {
+        clipLineToRect(seedPx, end, left, top, right, bottom)
+    } else {
+        null
+    }
+    return TrendToolOverlay(
+        previewLine = preview,
+        seedDot = seedPx.takeIf(::finite),
+        endDot = end.takeIf(::finite),
+    )
+}
 
 /**
  * 把过 [a]、[b] 的**无限长直线**裁进矩形，返回矩形内那一段的两个端点；不相交返回 null。
