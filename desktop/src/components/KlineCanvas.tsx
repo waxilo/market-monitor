@@ -545,6 +545,7 @@ interface FrameGeom {
   dec: number;
   families: ChartLineLike[][];
   mainR: Range;
+  vp: Viewport;
   xOf: (i: number) => number;
 }
 
@@ -878,7 +879,8 @@ export function KlineCanvas({
   };
 
   /**
-   * 顶层 overlay：十字光标横竖线、十字价签与日期标、Tab 主图详情牌、副图常驻读数。
+   * 顶层 overlay：十字光标横竖线、十字价签与日期标、水平线辅助线/价签、画了一半的直线预览、
+   * Tab 主图详情牌、副图常驻读数。
    * 只清自己这块透明画布重画，不碰底层 K 线 —— 纯鼠标移动/Tab 切换走它即可。
    */
   const drawOverlay = useCallback(() => {
@@ -963,6 +965,38 @@ export function KlineCanvas({
           drawPriceBadge(ctx, formatLocaleNumber(price, dec), gy, p.line, p.onAccent, pw, mainTop, mainBottom);
         }
       }
+    }
+
+    // ── 两点直线画了一半的预览：起点把手 + 过起点与指针的实线（过程态只刷顶层） ──
+    // 与十字/水平线辅助线同层：pointermove 只调 drawOverlay 就能跟手，不必重画底层 K 线。
+    // 只看 `pending.to` 不看十字光标（滚轮会清十字，但预览端点仍要按新视窗重画）；
+    // 指针离开画布时 `onLeave` 会把 `pending.to` 清空。
+    const pending = pendingRef.current;
+    if (pending) {
+      const ivMs = (minutesOf(modelRef.current.interval) ?? 15) * 60_000;
+      const a = anchorPx(pending.a, list, ivMs, g.vp, mainR, mainTop, mainBottom, pw);
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(0, mainTop, pw, mh);
+      ctx.clip();
+      if (pending.to) {
+        const b = anchorPx(pending.to, list, ivMs, g.vp, mainR, mainTop, mainBottom, pw);
+        const seg = clipLineToRect(a.x, a.y, b.x, b.y, {
+          left: 0, top: mainTop, right: pw, bottom: mainBottom,
+        });
+        if (seg) {
+          ctx.strokeStyle = p.line;
+          ctx.lineWidth = W_LINE;
+          ctx.setLineDash([]);
+          ctx.beginPath();
+          ctx.moveTo(seg.x1, seg.y1);
+          ctx.lineTo(seg.x2, seg.y2);
+          ctx.stroke();
+          ctx.setLineDash([]);
+        }
+      }
+      drawTrendHandle(ctx, a.x, a.y, p, mainTop, mainBottom, pw);
+      ctx.restore();
     }
 
     // ── 水平线临时价位牌：选中或按住拖动时亮右缘高亮价签（平时尊重 showBadge，不常驻） ──
@@ -1254,16 +1288,6 @@ export function KlineCanvas({
       }
     }
 
-    const pending = pendingRef.current;
-    if (pending) {
-      const a = anchorPx(pending.a, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-      if (pending.to) {
-        const b = anchorPx(pending.to, list, ivMs, vp, mainR, mainTop, mainBottom, plotW);
-        infiniteLine(a.x, a.y, b.x, b.y);
-      }
-      drawTrendHandle(ctx, a.x, a.y, p, mainTop, mainBottom, plotW);
-    }
-
     const last = list[n - 1];
     const lastY = yOf(toFraction(mainR, last.close), mainTop, mh);
     const lastColor = last.close >= last.open ? p.up : p.down;
@@ -1436,7 +1460,7 @@ export function KlineCanvas({
 
     frameGeomRef.current = {
       cssW, cssH, dpr, plotW, plotBottom: plotBottomAll, mainTop, mainBottom, mh,
-      gh, rs, re, dec, families, mainR, xOf,
+      gh, rs, re, dec, families, mainR, vp, xOf,
     };
     drawOverlay();
     reportOlder();
@@ -2169,6 +2193,7 @@ export function KlineCanvas({
     const onLeave = () => {
       if (mode !== 'none') return;
       crossRef.current = null;
+      if (pendingRef.current?.to) pendingRef.current = { ...pendingRef.current, to: null };
       applyCursor(canvas, '');
       drawOverlay();
     };
