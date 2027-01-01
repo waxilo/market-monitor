@@ -530,11 +530,12 @@ fun KlineChart(
      */
     candleReadout: (@Composable () -> Unit)? = null,
     /**
-     * 全屏横屏紧凑读数带（2026-12-28）：[candleReadout] 小条按单行高度预留（[COMPACT_CANDLE_READOUT_BAND_DP]），
-     * 且指标族一行都没开时**不再白留 `readoutBandHeight(0)` 的 18dp 空行**。
-     * 默认 `false`（竖屏）沿用原公式，竖屏布局一像素不动。
+     * 顶部读数带的密度（2026-12-28 全屏单行紧凑 / 2027-01-01 竖屏详情页双行紧凑）：
+     * 紧凑样式按 [ReadoutStyle.candleBandDp] 预留小条高度，且指标族一行都没开时
+     * **不再白留 `readoutBandHeight(0)` 的空行**，把省下的高度还给主图蜡烛。
+     * 默认 [ReadoutStyle.NORMAL] 沿用原公式。
      */
-    compactReadout: Boolean = false,
+    readoutStyle: ReadoutStyle = ReadoutStyle.NORMAL,
 ) {
     val density = LocalDensity.current
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
@@ -632,7 +633,7 @@ fun KlineChart(
      */
     val mainReadoutLines = remember(series) { series.mainReadoutLineCount() }
     // 小条与读数带同容器：它的高度也计进读数带，绘图区整体下移
-    val readoutHeightDp = chartReadoutBandDp(mainReadoutLines, candleReadout != null, compactReadout)
+    val readoutHeightDp = chartReadoutBandDp(mainReadoutLines, candleReadout != null, readoutStyle)
     /**
      * 有数据的区间（**夹在 `0..barCount-1` 内**），只用于「算量程」——
      * 右侧留白那段没有数据，参与算量程会把价格区间拉歪。
@@ -1418,13 +1419,13 @@ fun KlineChart(
             Column(
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(start = readoutStart, top = if (compactReadout) 2.dp else Spacing.Xxs)
+                    .padding(start = readoutStart, top = if (readoutStyle.compact) 2.dp else Spacing.Xxs)
                     .widthIn(max = mainReadoutWidth),
             ) {
                 // K 线详情小条排在读数带正上方：同一个容器、同一个左起点，
                 // 上下两叠数字天然是「这一根 K 线 / 这些指标」的对读关系
                 if (candleReadout != null) {
-                    Box(modifier = Modifier.padding(bottom = if (compactReadout) 2.dp else Spacing.Xxs)) { candleReadout() }
+                    Box(modifier = Modifier.padding(bottom = if (readoutStyle.compact) 2.dp else Spacing.Xxs)) { candleReadout() }
                 }
                 mainGroups.forEach { group ->
                     IndicatorReadout(segments = group, palette = palette)
@@ -1531,7 +1532,7 @@ fun ChartSkeleton(
     subCount: Int,
     readoutLines: Int,
     modifier: Modifier = Modifier,
-    compactReadout: Boolean = false,
+    readoutStyle: ReadoutStyle = ReadoutStyle.NORMAL,
 ) {
     val density = LocalDensity.current
     val scheme = MaterialTheme.colorScheme
@@ -1548,7 +1549,7 @@ fun ChartSkeleton(
     )
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     // 与真实图用同一个读数带高度，否则网格与分隔线会差一行
-    val readoutHeightDp = chartReadoutBandDp(readoutLines, hasCandleReadout = true, compactReadout)
+    val readoutHeightDp = chartReadoutBandDp(readoutLines, hasCandleReadout = true, readoutStyle)
     val geo = remember(canvasSize, density, subCount, readoutHeightDp) {
         ChartGeo.of(canvasSize, density, subCount, readoutHeightDp)
     }
@@ -1573,27 +1574,53 @@ fun ChartSkeleton(
 private val SKELETON_RANGE = ValueRange(0.0, 1.0)
 
 /**
+ * 顶部读数带的密度。小条本体是调用方传进来的 composable，画布猜不到它的尺寸，
+ * 只能按约定夹表；因此「小条怎么排」与「画布给它留多高」必须由同一个档位决定。
+ *
+ * - [NORMAL]：旧公式（两行小条 28dp + 指标带至少一行），未切换的布局保持不变；
+ * - [COMPACT_SINGLE_LINE]：全屏横屏（2026-12-28），小条单行 20dp；
+ * - [COMPACT_TWO_LINE]：竖屏详情页（2027-01-01），小条两行紧凑 24dp。
+ *
+ * 两个紧凑档位都在指标族一行都没开时**不白留空行**，省下的高度全还给主图。
+ */
+enum class ReadoutStyle(val compact: Boolean, val candleBandDp: Float) {
+    NORMAL(compact = false, candleBandDp = CANDLE_READOUT_BAND_DP),
+    COMPACT_SINGLE_LINE(compact = true, candleBandDp = COMPACT_SINGLE_LINE_BAND_DP),
+    COMPACT_TWO_LINE(compact = true, candleBandDp = COMPACT_TWO_LINE_BAND_DP),
+}
+
+/**
+ * K 线详情小条（[KlineChart] 的 candleReadout 槽）预留的高度。
+ * 小条本体是调用方传进来的 composable，画布猜不到它的尺寸，只能按约定夹表。
+ * - 常规：两行 9sp 文本（行高 11）+ 行距 2 + 与读数带之间的留白 4 = 28；
+ * - 全屏单行紧凑：一行 9sp（行高 11）+ 上下各 2 = 15，留 5dp 余量记 20；
+ * - 竖屏双行紧凑：两行 9sp（行高 10）+ 行距 0 + 上下各 2 = 24。
+ */
+internal const val CANDLE_READOUT_BAND_DP = 28f
+internal const val COMPACT_SINGLE_LINE_BAND_DP = 20f
+internal const val COMPACT_TWO_LINE_BAND_DP = 24f
+
+/**
  * 顶部读数带的高度（dp）：一族指标一行（见 [ChartGeo.readoutBandHeight]），
- * 有 K 线详情小条时再加上小条那条（[CANDLE_READOUT_BAND_DP]）。
+ * 有 K 线详情小条时再加上小条那条（[ReadoutStyle.candleBandDp]）。
+ * 紧凑档位按实际指标行数线性计高（0 行就是 0），不再留 [ChartGeo.readoutBandHeight] 的保底一行。
  *
  * 真实图（[KlineChart]）与骨架图（[ChartSkeleton]）**必须用同一个公式**：
  * 两边各算各的，读数带就差一截，数据到的瞬间整张图会往下跳一格。
  */
-internal const val COMPACT_CANDLE_READOUT_BAND_DP = 20f
-
 internal fun chartReadoutBandDp(
     readoutLines: Int,
     hasCandleReadout: Boolean,
-    compactReadout: Boolean = false,
-): Float =
-    if (compactReadout) {
-        // 全屏横屏：无指标行时绝不白留空行；有小条时按单行 20dp 预留，指标每族一行 12dp
-        (if (hasCandleReadout) COMPACT_CANDLE_READOUT_BAND_DP else 0f) +
-            ChartGeo.READOUT_LINE_DP * readoutLines.coerceAtLeast(0)
+    style: ReadoutStyle = ReadoutStyle.NORMAL,
+): Float {
+    val lines = readoutLines.coerceAtLeast(0)
+    val candle = if (hasCandleReadout) style.candleBandDp else 0f
+    return if (style.compact) {
+        candle + ChartGeo.READOUT_LINE_DP * lines
     } else {
-        ChartGeo.readoutBandHeight(readoutLines) +
-            if (hasCandleReadout) CANDLE_READOUT_BAND_DP else 0f
+        ChartGeo.readoutBandHeight(readoutLines) + candle
     }
+}
 
 /**
  * 底右角显隐开关的统一外壳：半透明圆底 + 语义描述，两枚按钮同高同底。
@@ -4457,13 +4484,6 @@ private fun rememberAxisColumnWidth(
 
 /** 指标读数带的行高：与 [ChartGeo.READOUT_LINE_DP] 对齐，用来算读数带总高。 */
 private val READOUT_LINE_HEIGHT = 12.sp
-
-/**
- * K 线详情小条（[KlineChart] 的 candleReadout 槽）预留的高度：
- * 两行 9sp 文本（行高 11）+ 行距 2 + 与读数带之间的留白 4。
- * 小条本体是调用方传进来的 composable，画布猜不到它的尺寸，只能按约定夹表。
- */
-private const val CANDLE_READOUT_BAND_DP = 28f
 
 /**
  * 价格标（最新价/十字光标/告警线/划线牌/日期标共用）的水平内边距（dp）。

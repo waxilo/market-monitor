@@ -118,6 +118,7 @@ import com.waxilo.marketmonitor.ui.chart.DrawTool
 import com.waxilo.marketmonitor.ui.chart.KlineChart
 import com.waxilo.marketmonitor.ui.chart.LineRef
 import com.waxilo.marketmonitor.ui.chart.MA_COLOR_SLOT_COUNT
+import com.waxilo.marketmonitor.ui.chart.ReadoutStyle
 import com.waxilo.marketmonitor.ui.chart.SUB_PANE_HEIGHT_DP
 import com.waxilo.marketmonitor.ui.chart.SubPaneKind
 import com.waxilo.marketmonitor.ui.chart.maRoleForSlot
@@ -330,8 +331,15 @@ private fun DetailContent(
                     // 退出详情页再进来从最新一根开始。
                     initialView = viewModel.chartView.value,
                     onViewChange = viewModel::commitChartView,
-                    // 小条不属于周期：它画进图表顶部、与指标读数带同一个容器，上下对读
-                    candleReadout = { CandleReadoutRow(state = state, index = crosshairIndex) },
+                    // 小条不属于周期：它画进图表顶部、与指标读数带同一个容器，上下对读。
+                    // 竖屏宽度容不下全屏那种单行，走双行紧凑（2027-01-01）。
+                    candleReadout = {
+                        CandleReadoutRow(
+                            state = state,
+                            index = crosshairIndex,
+                            mode = CandleReadoutMode.COMPACT,
+                        )
+                    },
                 )
 
                 IndicatorBar(
@@ -667,7 +675,8 @@ private fun FullscreenChart(
             when {
                 // 全屏里换周期也会经历「这一段序列还没到」：与竖屏同处理（空图 + 遮罩），
                 // 否则这个空窗里会报一句「没有取到 K 线」
-                state.loadingCandles && state.candles.isEmpty() -> ChartLoading(state, compactReadout = true)
+                state.loadingCandles && state.candles.isEmpty() ->
+                    ChartLoading(state, readoutStyle = ReadoutStyle.COMPACT_SINGLE_LINE)
 
                 state.candles.isEmpty() -> HintRow(
                     title = "没有取到 K 线",
@@ -715,7 +724,13 @@ private fun FullscreenChart(
                         onLoadMore = viewModel::loadMore,
                         onCrosshairIndexChange = { crosshairIndex = it },
                         // 与竖屏同位：图表顶部、读数带正上方的同一个容器
-                        candleReadout = { CandleReadoutRow(state = state, index = crosshairIndex, singleLine = true) },
+                        candleReadout = {
+                            CandleReadoutRow(
+                                state = state,
+                                index = crosshairIndex,
+                                mode = CandleReadoutMode.SINGLE_LINE,
+                            )
+                        },
                         // 现价与涨跌在左上角标的名后（见 leading 槽），图内不再挂现价牌
                         alertLines = alertLines,
                         drawLines = drawLines,
@@ -745,7 +760,7 @@ private fun FullscreenChart(
                         // 图表是选中态的唯一持有者（它决定这一笔手势是拖动还是平移），
                         // 这里只是**跟着它**摆 UI。
                         onSelectionChange = { selectedLine = it },
-                        compactReadout = true,
+                        readoutStyle = ReadoutStyle.COMPACT_SINGLE_LINE,
                         modifier = Modifier.fillMaxSize(),
                     )
                 }
@@ -1770,6 +1785,13 @@ private fun InlineLabel(text: String) {
 }
 
 /**
+ * 竖屏三条 chip 行（周期 / 指标 / 副图）的垂直留白。
+ * 与全屏 compact 条同一档 2dp（2027-01-01 从 4dp 再收）：chip 本体仍是 22dp，
+ * 点击区不受影响，三条共省 12dp 页面高度。
+ */
+private val CHIP_ROW_PADDING_V = 2.dp
+
+/**
  * 一行「行内标签 + 可横滚的 chip」——竖屏的周期 / 指标 / 副图三条共用。
  *
  * 三条原本都是「独占一行的 [SectionOverline] 标题 + 8dp 间距 + chip 行」，各要 64dp；
@@ -1784,7 +1806,7 @@ private fun ChipRow(label: String, chips: @Composable RowScope.() -> Unit) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = Spacing.Gutter, vertical = Spacing.Xxs),
+            .padding(horizontal = Spacing.Gutter, vertical = CHIP_ROW_PADDING_V),
         horizontalArrangement = Arrangement.spacedBy(Spacing.Xs),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -1922,6 +1944,16 @@ private fun IntervalSelector(
 }
 
 /**
+ * K 线详情小条的排版档位。
+ * - [FULL]：旧版两行四列（保留作默认 / 兜底）；
+ * - [COMPACT]：竖屏详情页双行紧凑（行高 10sp、行距 0，省出高度还给主图）；
+ * - [SINGLE_LINE]：全屏横屏单行（屏幕够宽，七项一行铺开）。
+ *
+ * 档位必须与 [KlineChart] 的 [ReadoutStyle] 配对，画布才能按同一约定预留读数带高度。
+ */
+private enum class CandleReadoutMode { FULL, COMPACT, SINGLE_LINE }
+
+/**
  * K 线详情小条：画进图表顶部、指标读数带的**正上方**（同一个容器，见 KlineChart 的
  * candleReadout 槽），替代从前浮在图上的十字光标弹窗。
  *
@@ -1935,7 +1967,11 @@ private fun IntervalSelector(
  * 水平起点与左内边距都不在这里挂：读数带容器已经给了左起点与行间隔。
  */
 @Composable
-private fun CandleReadoutRow(state: DetailUiState, index: Int?, singleLine: Boolean = false) {
+private fun CandleReadoutRow(
+    state: DetailUiState,
+    index: Int?,
+    mode: CandleReadoutMode = CandleReadoutMode.FULL,
+) {
     val colors = MarketTheme.colors
     val tip = remember(state.candles, index, state.interval, state.tickSize) {
         ChartModel.tooltip(state.candles, index ?: state.candles.lastIndex, state.interval, state.tickSize)
@@ -1943,10 +1979,12 @@ private fun CandleReadoutRow(state: DetailUiState, index: Int?, singleLine: Bool
     val changeColor = if (tip.up) colors.upSoft else colors.downSoft
     val style = MaterialTheme.typography.labelSmall.copy(
         fontSize = 9.sp,
-        lineHeight = 11.sp,
+        // 双行紧凑把行高从 11sp 收到 10sp（数字与汉字都没有降部，不会裁字），
+        // 两行 + 上下各 2dp 恰好落进 24dp 的小条带（见 COMPACT_TWO_LINE_BAND_DP）。
+        lineHeight = if (mode == CandleReadoutMode.COMPACT) 10.sp else 11.sp,
         letterSpacing = 0.sp,
     )
-    if (singleLine) {
+    if (mode == CandleReadoutMode.SINGLE_LINE) {
         // 横屏全屏：七项一行铺开（9sp 单行约 13dp 高），把省下的纵向高度还给主图蜡烛
         Row(
             horizontalArrangement = Arrangement.spacedBy(Spacing.Sm),
@@ -1962,21 +2000,24 @@ private fun CandleReadoutRow(state: DetailUiState, index: Int?, singleLine: Bool
         }
         return
     }
+    // 竖屏：宽度放不下七项一行（9sp 也要 ~400dp+），保持四列两行；
+    // COMPACT 档只收紧行高与行距，不删任何一项数字。
+    val stackGap = if (mode == CandleReadoutMode.COMPACT) 0.dp else 2.dp
     Row(horizontalArrangement = Arrangement.spacedBy(Spacing.Xs)) {
         // 较上根 +x.xx%：前缀已在文案里，不再挂标签
-        ReadoutStack {
+        ReadoutStack(gap = stackGap) {
             ReadoutCell("时间", tip.time, style = style)
             ReadoutCell(null, tip.changeText, valueColor = changeColor, style = style)
         }
-        ReadoutStack {
+        ReadoutStack(gap = stackGap) {
             ReadoutCell("开", tip.open, style = style)
             ReadoutCell("收", tip.close, valueColor = changeColor, style = style)
         }
-        ReadoutStack {
+        ReadoutStack(gap = stackGap) {
             ReadoutCell("高", tip.high, style = style)
             ReadoutCell("量", tip.volume, style = style)
         }
-        ReadoutStack {
+        ReadoutStack(gap = stackGap) {
             ReadoutCell("低", tip.low, style = style)
         }
     }
@@ -1984,8 +2025,8 @@ private fun CandleReadoutRow(state: DetailUiState, index: Int?, singleLine: Bool
 
 /** 详情小条的一列：上下两格共享列宽（取较宽者），保证跨行竖直对齐。 */
 @Composable
-private fun ReadoutStack(content: @Composable ColumnScope.() -> Unit) {
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp), content = content)
+private fun ReadoutStack(gap: Dp = 2.dp, content: @Composable ColumnScope.() -> Unit) {
+    Column(verticalArrangement = Arrangement.spacedBy(gap), content = content)
 }
 
 /** 小条里的一格：标签浅色、数值墨色（涨跌格把数值色传进来）。 */
@@ -2032,18 +2073,21 @@ private fun ChartArea(
     initialView: ChartViewState,
     onViewChange: (ChartViewState) -> Unit,
     candleReadout: (@Composable () -> Unit)? = null,
+    readoutStyle: ReadoutStyle = ReadoutStyle.COMPACT_TWO_LINE,
 ) {
     val colors = MarketTheme.colors
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(chartHeight(state.subPaneCount))
-            .padding(top = Spacing.Sm),
+            // 顶部间距从 12dp 收到 4dp（2027-01-01 详情页同步全屏的「给图让高度」）：
+            // 周期条自己已有上下留白，这里多留 8dp 等于从主图嘴里抠走 8dp。
+            .padding(top = Spacing.Xxs),
     ) {
         when {
             // 加载中：**空图表 + 遮罩层**，而不是「白底上一个转圈」——
             // 网格与轴先就位，数据到了是把蜡烛填进去，不是换一张图
-            state.loadingCandles && state.candles.isEmpty() -> ChartLoading(state)
+            state.loadingCandles && state.candles.isEmpty() -> ChartLoading(state, readoutStyle)
 
             state.candles.isEmpty() -> {
                     HintRow(
@@ -2092,6 +2136,7 @@ private fun ChartArea(
                         onLoadMore = onLoadMore,
                         onCrosshairIndexChange = onCrosshairIndexChange,
                         candleReadout = candleReadout,
+                        readoutStyle = readoutStyle,
                         // 只画不能拖：竖屏没有划线模式，调整预警走全屏
                         alertLines = alertLines,
                         // 视觉画线是持久化的，竖屏同样显示（改/删仍在全屏竖栏里做）
@@ -2125,14 +2170,14 @@ private fun ChartArea(
  * （正中的转圈），不至于让人以为这张空图就是全部。
  */
 @Composable
-private fun ChartLoading(state: DetailUiState, compactReadout: Boolean = false) {
+private fun ChartLoading(state: DetailUiState, readoutStyle: ReadoutStyle = ReadoutStyle.NORMAL) {
     val colors = MarketTheme.colors
     Box(Modifier.fillMaxSize()) {
         ChartSkeleton(
             subCount = state.subPaneCount,
             readoutLines = state.mainReadoutLines,
             modifier = Modifier.fillMaxSize(),
-            compactReadout = compactReadout,
+            readoutStyle = readoutStyle,
         )
         Box(
             modifier = Modifier
@@ -2260,10 +2305,10 @@ private fun IndicatorBar(
         }
         return
     }
-    // 竖屏：两条都是「行内标签 + chip」一行的 [ChipRow]（原来是 overline 标题各占一行，
-    // 两条加起来 144dp，现在 88dp）。副图那条的标题从「副图 · 可多选」缩成「副图」：
+    // 竖屏：两条都是「行内标签 + chip」一行的 [ChipRow]。副图那条的标题从「副图 · 可多选」缩成「副图」：
     // 行内位置只够两个字，而「可多选」这点 chip 自己会说话（VOL 与 MACD 能同时高亮）。
-    Column(modifier = Modifier.fillMaxWidth().padding(vertical = Spacing.Xs)) {
+    // 外层垂直留白 2027-01-01 从 8dp 收到 2dp（与全屏 compact 条同档），两条 chip 共省 12dp。
+    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp)) {
         ChipRow(label = "指标") {
             FamilyChip(MaFamily.MA, maVisible, isCompact = true)
             FamilyChip(MaFamily.EMA, emaVisible, isCompact = true)
