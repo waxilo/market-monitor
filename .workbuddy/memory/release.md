@@ -1564,3 +1564,31 @@ Release **48006668122** 全绿（Build signed release APK and publish）。
 校验脚本（`.workbuddy/tmp/2026-12-08-zoom/`）：verify-zoom-ease / verify-draw-perf
 （需 `--import loader.mjs` 解析钩子）/ verify-candle-body；Android `ExtremeTailTest`
 5 用例 + 全量 testDebugUnitTest 绿。
+
+## 0.9.98（**只发 Android**，2027-01-01 15:04 CST / 07:04 UTC）
+
+「Android 竖屏详情页同步全屏的紧凑读数带（主图多出 18dp）」—— 桌面端无改动，不发桌面通道。
+改动：`KlineChart` 的 `compactReadout: Boolean` 重构为 `readoutStyle: ReadoutStyle`
+（`NORMAL` / `COMPACT_SINGLE_LINE` 20dp / `COMPACT_TWO_LINE` 24dp）；竖屏详情页
+`ChartArea`/`KlineChart`/`ChartLoading` 全链路传 `COMPACT_TWO_LINE`；`CandleReadoutRow` 新增
+`CandleReadoutMode`（FULL / COMPACT / SINGLE_LINE），COMPACT 档四列两行 11sp→10sp、行距 2dp→0
+塞进 24dp 条带；页面留白同步收紧（顶部 12→4dp、chip 行 4→2dp、指标栏 8→2dp）。
+两个 commit：feat `b1e7217`（KlineChart.kt / DetailScreen.kt / ChartReadoutBandTest.kt）→
+chore(release) `cfe2f3f`（build.gradle.kts vc 109→110 / 0.9.97→0.9.98 + README 版本表）。
+⚠️ 本机已是 `waxilo` 环境（不是旧的 sloan.wang）：JDK17 = `C:/Users/waxilo/Desktop/AI/QoderSpace/.tools/jdk-17.0.21+9`、
+SDK = `C:/android-sdk`（build-tools 35.0.0）、`git` = `C:/Program Files/Git/cmd/git.exe`，
+token 从 `git credential fill` 取（无 `gh`、无 gh skill；api.github.com 直连 200）。
+✅ 本轮 `git push origin main 0.9.98` **一次过**（不再报 `not a git repository`，不需要 api-push 绕法）。
+
+- tag `0.9.98`（annotated）→ `cfe2f3f`；Release run **53104085150** 绿 ~3m（07:01:15→07:04:16Z，含 pinned-key 断言）、
+  main CI run **53104084874** 绿 ~2m。
+- 通道：`android-latest` id/created_at 原地不变（398798258 / 2026-09-29T03:22:14Z）、只有
+  `market-monitor-0.9.98.apk`（**11268740**）+ `.sha256`（65），无 0.9.97 残留；asset digest
+  `49731070…b07a` == 边车内容 == 本地自算（三处一致）；apksigner `cf2e20c7…52f034` == 基线；
+  aapt2 `versionCode=110 / versionName=0.9.98`；`classes3.dex` 命中 `CandleReadoutMode` ×3 /
+  `ReadoutStyle` ×4 / `COMPACT_TWO_LINE` ×1 ⇒ 包内确为新代码。
+- CI Release 日志：`apk cert sha256: cf2e20c7…52f034`、`本次版本号：0.9.98`、发布步骤 `移除旧产物：*-0.9.97.apk.sha256`。
+- ✅ 打 tag 前本地 `:app:testDebugUnitTest`（隔离 buildDir）**570 例 0 失败**。
+- ⚠️ 本机 API octet-stream 下 11.3MB APK 很慢（~40KB/s，300s 只到 9.4MB）：curl 必须
+  `-C -` 续传（首段 5MB + 续传 6.2MB 共 2.5m），别用 `--retry-all-errors` 整段重下（会一直重来）。
+- 用掉的 tag 追加：`0.9.98`。
